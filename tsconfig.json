@@ -2,6 +2,8 @@
 /* To learn more about Angular compiler options: https://angular.dev/reference/configs/angular-compiler-options. */
 {
   "compileOnSave": false,
+  "files": [],
+  "include": [],
   "compilerOptions": {
     "outDir": "./dist/out-tsc",
     "strict": true,
@@ -23,6 +25,14 @@
       ]
     }
   },
+  "references": [
+    {
+      "path": "./projects/vanilla-router/tsconfig.lib.json"
+    },
+    {
+      "path": "./projects/vanilla-router/tsconfig.spec.json"
+    }
+  ],
   "angularCompilerOptions": {
     "enableI18nLegacyMessageIdFormat": false,
     "strictInjectionParameters": true,
