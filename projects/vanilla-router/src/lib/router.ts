@@ -1,27 +1,5 @@
 type MaybePromise<T> = T | PromiseLike<T>;
 
-interface Atom<T> {
-  readonly value: T;
-  next(value: T): void;
-  dispose(): void;
-}
-
-function atom<T>(initialValue: T): Atom<T> {
-  let currentValue = initialValue;
-
-  return {
-    get value() {
-      return currentValue;
-    },
-    next(value: T) {
-      currentValue = value;
-    },
-    dispose() {
-      // The router only needs a disposable state container API surface.
-    },
-  };
-}
-
 export type RouteParams = Readonly<Record<string, string>>;
 export type QueryParams = Readonly<Record<string, string>>;
 export type RouteData = Readonly<Record<string, unknown>>;
@@ -317,10 +295,10 @@ export function createRouter(config: RouterConfig): Router {
 
   const lazyChildren = new WeakMap<Route, Promise<Route[]>>();
 
-  const currentState = atom<ActiveRoute | null>(null);
-  const requestState = atom<NavigationRequest | null>(null);
-  const phaseState = atom<NavigationPhase>(null);
-  const errorState = atom<unknown>(null);
+  let currentState: ActiveRoute | null = null;
+  let requestState: NavigationRequest | null = null;
+  let phaseState: NavigationPhase = null;
+  let errorState: unknown = null;
 
   let started = false;
   let disposed = false;
@@ -397,7 +375,7 @@ export function createRouter(config: RouterConfig): Router {
   }
 
   function activeHref(): string | null {
-    const url = currentState.value?.url;
+    const url = currentState?.url;
     return url ? url.pathname + url.search + url.hash : null;
   }
 
@@ -409,8 +387,8 @@ export function createRouter(config: RouterConfig): Router {
   function requestNavigation(url: URL, redirectCount = 0): void {
     const request = { id: ++navigationId, url, redirectCount };
     latestRequestId = request.id;
-    requestState.next(request);
-    errorState.next(null);
+    requestState = request;
+    errorState = null;
 
     activeController?.abort();
     const controller = new AbortController();
@@ -421,8 +399,8 @@ export function createRouter(config: RouterConfig): Router {
   function requestExternalNavigation(url: URL): void {
     const request = { id: ++navigationId, url, redirectCount: 0 };
     latestRequestId = request.id;
-    requestState.next(request);
-    errorState.next(null);
+    requestState = request;
+    errorState = null;
 
     activeController?.abort();
     const controller = new AbortController();
@@ -432,7 +410,7 @@ export function createRouter(config: RouterConfig): Router {
 
   function setPhase(request: NavigationRequest, phase: NavigationPhase): void {
     if (request.id !== latestRequestId) return;
-    phaseState.next(phase);
+    phaseState = phase;
   }
 
   async function getChildren(route: Route): Promise<Route[]> {
@@ -472,7 +450,7 @@ export function createRouter(config: RouterConfig): Router {
     nextUrl: URL,
     signal: AbortSignal
   ): Promise<GuardResult> {
-    const activeRoute = currentState.value;
+    const activeRoute = currentState;
     if (!activeRoute) return true;
 
     for (let index = activeRoute.routeStates.length - 1; index >= 0; index--) {
@@ -745,9 +723,9 @@ export function createRouter(config: RouterConfig): Router {
       if (redirect) {
         const url = resolveAppUrl(redirect.redirectTo, 'href');
         if (url.origin !== window.location.origin) {
-          requestState.next(null);
-          phaseState.next(null);
-          errorState.next(null);
+          requestState = null;
+          phaseState = null;
+          errorState = null;
           navigateExternal(url);
           return;
         }
@@ -763,9 +741,9 @@ export function createRouter(config: RouterConfig): Router {
         return;
       }
 
-      requestState.next(null);
-      phaseState.next(null);
-      errorState.next(null);
+      requestState = null;
+      phaseState = null;
+      errorState = null;
       navigateExternal(request.url);
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return;
@@ -811,10 +789,10 @@ export function createRouter(config: RouterConfig): Router {
         const outlet = resolveOutlet();
         if (outlet) render(outlet, result.node, result.route);
         replaceActiveRender(result.rendered);
-        currentState.next(result.route);
-        requestState.next(null);
-        phaseState.next(null);
-        errorState.next(null);
+        currentState = result.route;
+        requestState = null;
+        phaseState = null;
+        errorState = null;
         window.dispatchEvent(new CustomEvent('routechange', { detail: result.route }));
         trace('Navigation completed', result.route.path);
         return;
@@ -842,9 +820,9 @@ export function createRouter(config: RouterConfig): Router {
       }
       case 'blocked': {
         restoreActiveUrl();
-        requestState.next(null);
-        phaseState.next(null);
-        errorState.next(null);
+        requestState = null;
+        phaseState = null;
+        errorState = null;
         trace('Navigation blocked');
         return;
       }
@@ -852,10 +830,10 @@ export function createRouter(config: RouterConfig): Router {
         const outlet = resolveOutlet();
         if (outlet) renderNotFound(outlet, result.request.url);
         replaceActiveRender(null);
-        currentState.next(null);
-        requestState.next(null);
-        phaseState.next(null);
-        errorState.next(null);
+        currentState = null;
+        requestState = null;
+        phaseState = null;
+        errorState = null;
         trace('Route not found', result.request.url.pathname);
         return;
       }
@@ -864,10 +842,10 @@ export function createRouter(config: RouterConfig): Router {
         restoreActiveUrl();
         if (outlet) renderError(outlet, result.error);
         replaceActiveRender(null);
-        currentState.next(null);
-        requestState.next(null);
-        phaseState.next(null);
-        errorState.next(result.error);
+        currentState = null;
+        requestState = null;
+        phaseState = null;
+        errorState = result.error;
         trace('Navigation failed', result.error);
         return;
       }
@@ -943,7 +921,7 @@ export function createRouter(config: RouterConfig): Router {
     startRequestQueued = true;
     queueMicrotask(() => {
       startRequestQueued = false;
-      if (!started || disposed || currentState.value !== null || requestState.value !== null) return;
+      if (!started || disposed || currentState !== null || requestState !== null) return;
       requestNavigation(new URL(window.location.href));
     });
   }
@@ -958,10 +936,10 @@ export function createRouter(config: RouterConfig): Router {
     replaceActiveRender(null);
     clearOutlet();
     started = false;
-    requestState.next(null);
-    phaseState.next(null);
-    errorState.next(null);
-    currentState.next(null);
+    requestState = null;
+    phaseState = null;
+    errorState = null;
+    currentState = null;
   }
 
   function href(target: string): string {
@@ -980,39 +958,39 @@ export function createRouter(config: RouterConfig): Router {
   const publicState: RouterState = {
     get current() {
       if (disposed) return null;
-      return currentState.value;
+      return currentState;
     },
     get pending() {
       if (disposed) return false;
-      return requestState.value !== null;
+      return requestState !== null;
     },
     get phase() {
       if (disposed) return null;
-      return phaseState.value;
+      return phaseState;
     },
     get error() {
       if (disposed) return null;
-      return errorState.value;
+      return errorState;
     },
     get path() {
       if (disposed) return '';
-      return currentState.value?.path ?? '';
+      return currentState?.path ?? '';
     },
     get params() {
       if (disposed) return EMPTY_PARAMS;
-      return currentState.value?.params ?? EMPTY_PARAMS;
+      return currentState?.params ?? EMPTY_PARAMS;
     },
     get query() {
       if (disposed) return EMPTY_QUERY;
-      return currentState.value?.queryParams ?? EMPTY_QUERY;
+      return currentState?.queryParams ?? EMPTY_QUERY;
     },
     get data() {
       if (disposed) return EMPTY_DATA;
-      return currentState.value?.data ?? EMPTY_DATA;
+      return currentState?.data ?? EMPTY_DATA;
     },
     get routeConfig() {
       if (disposed) return null;
-      return currentState.value?.config ?? null;
+      return currentState?.config ?? null;
     },
   };
 
@@ -1024,10 +1002,6 @@ export function createRouter(config: RouterConfig): Router {
       if (disposed) return;
       stopRouter();
       disposed = true;
-      currentState.dispose();
-      requestState.dispose();
-      phaseState.dispose();
-      errorState.dispose();
     },
     navigate: (target, options) => navigate(target, options),
     replace: (target, state) => replace(target, state),
