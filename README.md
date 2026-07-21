@@ -1,59 +1,63 @@
-# VanillaRouter
+# Vanilla Router
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 19.0.6.
+`vanilla-router` can render routes as regular DOM nodes or as Angular components. The Angular adapter is a focused replacement for the parts of Angular Router needed by an application shell: route matching, `<router-outlet>`, `[routerLink]`, standalone components, and lazy NgModules.
 
-## Development server
+## Angular setup
 
-To start a local development server, run:
+Configure it during bootstrap and import the outlet and link directives where their templates use them:
 
-```bash
-ng serve
+```ts
+import { bootstrapApplication } from '@angular/platform-browser';
+import { provideVanillaRouter, type AngularRoutes } from 'vanilla-router';
+
+const routes: AngularRoutes = [
+  { path: '', component: HomeComponent },
+  { path: 'settings', loadComponent: () => import('./settings.component').then(m => m.SettingsComponent) },
+  { path: 'admin', loadChildren: () => import('./admin/admin.module').then(m => m.AdminModule) },
+];
+
+bootstrapApplication(AppComponent, {
+  providers: [provideVanillaRouter(routes)],
+});
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+```ts
+import { Component } from '@angular/core';
+import { VanillaRouterLink, VanillaRouterOutlet } from 'vanilla-router';
 
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
-
-```bash
-ng generate component component-name
+@Component({
+  standalone: true,
+  imports: [VanillaRouterLink, VanillaRouterOutlet],
+  template: `
+    <a routerLink="/settings">Settings</a>
+    <router-outlet />
+  `,
+})
+export class AppComponent {}
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+Nested routes use the same `<router-outlet>` directive in their parent component. Routed components can inject `VANILLA_ACTIVATED_ROUTE` to access the matched URL, parameters, query parameters, and route data.
 
-```bash
-ng generate --help
+## Lazy NgModules
+
+The adapter does not read Angular Router's `RouterModule.forChild` registry. A lazy NgModule registers its own route definitions with `VanillaRouterModule.forChild`:
+
+```ts
+@NgModule({
+  imports: [
+    VanillaRouterModule.forChild([
+      { path: '', component: AdminHomeComponent },
+      { path: 'users', component: UsersComponent },
+    ]),
+  ],
+})
+export class AdminModule {}
 ```
 
-## Building
-
-To build the project run:
+## Checks
 
 ```bash
-ng build
+npm run test:types
+npm test
+npx ng build vanilla-router
 ```
-
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
-
-## Running unit tests
-
-To execute unit tests with the [Karma](https://karma-runner.github.io) test runner, use the following command:
-
-```bash
-ng test
-```
-
-## Running end-to-end tests
-
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.

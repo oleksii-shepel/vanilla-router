@@ -1,4 +1,4 @@
-import { createRouter, type Route, type Router, type RouterConfig } from '../lib/router';
+import { createRouter, type Route, type Router, type RouterConfig } from '../lib/vanilla-router';
 import { idescribe } from './env.spec';
 
 // Helper function for async testing

@@ -6,7 +6,9 @@
     "projects/vanilla-router/src/tests"
   ],
   "exclude": [
-    "**/node_modules/**"
+    "**/node_modules/**",
+    "**/angular-router.ts",
+    "**/index.ts"
   ],
   "preserveOutputs": false,
   "outDir": "dist/.testify",
