@@ -6,6 +6,7 @@ import {
   ElementRef,
   EnvironmentInjector,
   EnvironmentProviders,
+  EventEmitter,
   HostBinding,
   HostListener,
   Injectable,
@@ -15,18 +16,22 @@ import {
   ModuleWithProviders,
   NgModule,
   OnDestroy,
+  Output,
   Type,
   createComponent,
   createNgModule,
   inject,
   makeEnvironmentProviders,
   provideEnvironmentInitializer,
+  runInInjectionContext,
 } from '@angular/core';
 
 import {
   ActivatedRoute,
   CanActivate,
   CanDeactivate,
+  DeactivationContext,
+  NavigationContext,
   NavigationOptions,
   Resolve,
   Route,
@@ -84,7 +89,12 @@ function linkTarget(value: string | readonly unknown[] | null | undefined): stri
   if (typeof value === 'string') return value;
   if (!value) return '';
 
-  const target = value.map(segment => String(segment).replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/');
+  const target = value.map(segment => {
+    if (typeof segment !== 'string' && typeof segment !== 'number') {
+      throw new Error('VanillaRouterLink supports only string and number route commands. Matrix parameters are not supported.');
+    }
+    return String(segment).replace(/^\/+|\/+$/g, '');
+  }).filter(Boolean).join('/');
   return String(value[0] ?? '').startsWith('/') ? `/${target}` : target;
 }
 
@@ -119,8 +129,7 @@ export class VanillaRouter implements OnDestroy {
   }
 
   navigateByUrl(target: string | URL, options?: NavigationOptions): Promise<boolean> {
-    this.requireRouter().navigate(target, options);
-    return Promise.resolve(true);
+    return this.requireRouter().navigate(target, options);
   }
 
   navigate(commands: string | readonly unknown[], options?: NavigationOptions): Promise<boolean> {
@@ -182,9 +191,9 @@ export class VanillaRouter implements OnDestroy {
       path: route.path,
       redirectTo: route.redirectTo,
       data: route.data,
-      canActivate: route.canActivate,
-      canDeactivate: route.canDeactivate,
-      resolve: route.resolve,
+      canActivate: this.wrapCanActivate(route.canActivate, environmentInjector),
+      canDeactivate: this.wrapCanDeactivate(route.canDeactivate, environmentInjector),
+      resolve: this.wrapResolvers(route.resolve, environmentInjector),
       children: route.children ? this.toVanillaRoutes(route.children, environmentInjector) : undefined,
       loadComponent: component
         ? () => this.angularComponent(component, environmentInjector)
@@ -209,6 +218,37 @@ export class VanillaRouter implements OnDestroy {
     };
   }
 
+  private wrapCanActivate(
+    guards: CanActivate[] | undefined,
+    environmentInjector: EnvironmentInjector,
+  ): CanActivate[] | undefined {
+    return guards?.map(guard => context => runInInjectionContext(environmentInjector, () =>
+      typeof guard === 'function' ? guard(context) : guard.canActivate(context)
+    ));
+  }
+
+  private wrapCanDeactivate(
+    guards: CanDeactivate[] | undefined,
+    environmentInjector: EnvironmentInjector,
+  ): CanDeactivate[] | undefined {
+    return guards?.map(guard => context => runInInjectionContext(environmentInjector, () =>
+      typeof guard === 'function' ? guard(context) : guard.canDeactivate(context)
+    ));
+  }
+
+  private wrapResolvers(
+    resolvers: Record<string, Resolve> | undefined,
+    environmentInjector: EnvironmentInjector,
+  ): Record<string, Resolve> | undefined {
+    if (!resolvers) return undefined;
+    return Object.fromEntries(Object.entries(resolvers).map(([key, resolver]) => [
+      key,
+      (context: NavigationContext) => runInInjectionContext(environmentInjector, () =>
+        typeof resolver === 'function' ? resolver(context) : resolver.resolve(context)
+      ),
+    ]));
+  }
+
   private angularComponent(component: Type<unknown>, environmentInjector: EnvironmentInjector): RouteComponent {
     return (route) => {
       const hostElement = document.createElement('vanilla-router-view');
@@ -222,12 +262,17 @@ export class VanillaRouter implements OnDestroy {
 
       return {
         node: hostElement,
-        dispose: () => this.destroyComponent(componentRef),
+        component: componentRef.instance,
+        dispose: () => this.destroyComponent(componentRef, hostElement),
       };
     };
   }
 
-  private destroyComponent(componentRef: ComponentRef<unknown>): void {
+  private destroyComponent(componentRef: ComponentRef<unknown>, hostElement: HTMLElement): void {
+    const outlet = hostElement.parentElement;
+    if (outlet?.matches('[data-router-outlet]')) {
+      outlet.dispatchEvent(new CustomEvent('vanilla-router-deactivate', { detail: componentRef.instance }));
+    }
     this.applicationRef.detachView(componentRef.hostView);
     componentRef.destroy();
   }
@@ -239,6 +284,9 @@ export class VanillaRouterOutlet implements OnDestroy {
   private readonly router = inject(VanillaRouter);
   private readonly element = inject(ElementRef<HTMLElement>);
 
+  @Output() readonly activate = new EventEmitter<unknown>();
+  @Output() readonly deactivate = new EventEmitter<unknown>();
+
   constructor() {
     this.element.nativeElement.setAttribute('data-router-outlet', '');
     this.router.registerOutlet(this.element.nativeElement);
@@ -246,6 +294,16 @@ export class VanillaRouterOutlet implements OnDestroy {
 
   ngOnDestroy(): void {
     this.router.unregisterOutlet(this.element.nativeElement);
+  }
+
+  @HostListener('vanilla-router-activate', ['$event'])
+  onActivate(event: Event): void {
+    this.activate.emit((event as CustomEvent<unknown>).detail);
+  }
+
+  @HostListener('vanilla-router-deactivate', ['$event'])
+  onDeactivate(event: Event): void {
+    this.deactivate.emit((event as CustomEvent<unknown>).detail);
   }
 }
 

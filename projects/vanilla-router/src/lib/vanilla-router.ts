@@ -30,6 +30,7 @@ export interface RouteRenderContext {
 export interface RenderedRouteNode {
   readonly node: Node;
   readonly dispose?: () => void;
+  readonly component?: unknown;
 }
 
 export type GuardResult =
@@ -90,8 +91,8 @@ export interface Router {
   start(): void;
   stop(): void;
   dispose(): void;
-  navigate(target: string | URL, options?: NavigationOptions): void;
-  replace(target: string | URL, state?: unknown): void;
+  navigate(target: string | URL, options?: NavigationOptions): Promise<boolean>;
+  replace(target: string | URL, state?: unknown): Promise<boolean>;
   back(): void;
   forward(): void;
   href(target: string): string;
@@ -114,6 +115,12 @@ interface NavigationRequest {
   readonly id: number;
   readonly url: URL;
   readonly redirectCount: number;
+  readonly completion: NavigationCompletion;
+}
+
+interface NavigationCompletion {
+  settled: boolean;
+  resolve(success: boolean): void;
 }
 
 interface RouteMatch {
@@ -127,6 +134,7 @@ interface NavigationSuccess {
   request: NavigationRequest;
   route: ActiveRoute;
   node: Node;
+  component?: unknown;
   rendered: ActiveRender;
 }
 
@@ -260,6 +268,10 @@ function defaultRender(outlet: HTMLElement, node: Node): void {
   outlet.replaceChildren(node);
 }
 
+function emitOutletActivation(outlet: HTMLElement, component: unknown): void {
+  outlet.dispatchEvent(new CustomEvent('vanilla-router-activate', { detail: component }));
+}
+
 function defaultRenderNotFound(outlet: HTMLElement): void {
   const heading = document.createElement('h1');
   heading.textContent = '404 вЂ” Page Not Found';
@@ -384,28 +396,69 @@ export function createRouter(config: RouterConfig): Router {
     if (href) window.history.replaceState(window.history.state, '', href);
   }
 
-  function requestNavigation(url: URL, redirectCount = 0): void {
-    const request = { id: ++navigationId, url, redirectCount };
+  function createCompletion(): { completion: NavigationCompletion; promise: Promise<boolean> } {
+    let resolve!: (success: boolean) => void;
+    const promise = new Promise<boolean>(completion => {
+      resolve = completion;
+    });
+    return { completion: { settled: false, resolve }, promise };
+  }
+
+  function settleRequest(request: NavigationRequest, success: boolean): void {
+    if (request.completion.settled) return;
+    request.completion.settled = true;
+    request.completion.resolve(success);
+  }
+
+  function cancelActiveNavigation(): void {
+    activeController?.abort();
+    activeController = null;
+    if (requestState) settleRequest(requestState, false);
+  }
+
+  function requestNavigation(
+    url: URL,
+    redirectCount = 0,
+    completion?: NavigationCompletion,
+  ): Promise<boolean> {
+    const pending = completion ? null : createCompletion();
+    const request: NavigationRequest = {
+      id: ++navigationId,
+      url,
+      redirectCount,
+      completion: completion ?? pending!.completion,
+    };
+    if (!completion) cancelActiveNavigation();
     latestRequestId = request.id;
     requestState = request;
     errorState = null;
 
-    activeController?.abort();
     const controller = new AbortController();
     activeController = controller;
     void runNavigation(request, controller.signal);
+    return pending?.promise ?? Promise.resolve(false);
   }
 
-  function requestExternalNavigation(url: URL): void {
-    const request = { id: ++navigationId, url, redirectCount: 0 };
+  function requestExternalNavigation(
+    url: URL,
+    completion?: NavigationCompletion,
+  ): Promise<boolean> {
+    const pending = completion ? null : createCompletion();
+    const request: NavigationRequest = {
+      id: ++navigationId,
+      url,
+      redirectCount: 0,
+      completion: completion ?? pending!.completion,
+    };
+    if (!completion) cancelActiveNavigation();
     latestRequestId = request.id;
     requestState = request;
     errorState = null;
 
-    activeController?.abort();
     const controller = new AbortController();
     activeController = controller;
     void runExternalNavigation(request, controller.signal);
+    return pending?.promise ?? Promise.resolve(false);
   }
 
   function setPhase(request: NavigationRequest, phase: NavigationPhase): void {
@@ -482,7 +535,7 @@ export function createRouter(config: RouterConfig): Router {
   async function renderRouteChain(
     routeStates: readonly ActivatedRoute[],
     signal: AbortSignal
-  ): Promise<{ node: Node; rendered: ActiveRender }> {
+  ): Promise<{ node: Node; component?: unknown; rendered: ActiveRender }> {
     if (routeStates.length === 0) {
       throw new Error('Route render chain is empty');
     }
@@ -505,7 +558,7 @@ export function createRouter(config: RouterConfig): Router {
       },
     };
 
-    async function renderAt(index: number): Promise<Node> {
+    async function renderAt(index: number): Promise<RenderedRouteNode> {
       const routeState = routeStates[index];
       if (!routeState) {
         throw new Error('Route render chain is empty');
@@ -534,21 +587,22 @@ export function createRouter(config: RouterConfig): Router {
       }
 
       if (index < routeStates.length - 1) {
-        const childNode = await renderAt(index + 1);
+        const child = await renderAt(index + 1);
         const outlet = findNestedOutlet(output.node);
         if (!outlet) {
           throw new Error(`Route "${routeState.config.path}" rendered no nested outlet`);
         }
-        outlet.replaceChildren(childNode);
+        outlet.replaceChildren(child.node);
+        emitOutletActivation(outlet, child.component);
       }
 
-      return output.node;
+      return output;
     }
 
     try {
-      const node = await renderAt(0);
+      const output = await renderAt(0);
       throwIfAborted(signal);
-      return { node, rendered };
+      return { node: output.node, component: output.component, rendered };
     } catch (error) {
       rendered.dispose();
       throw error;
@@ -707,8 +761,8 @@ export function createRouter(config: RouterConfig): Router {
     };
 
     setPhase(request, 'loading');
-    const { node, rendered } = await renderRouteChain(routeStates, signal);
-    return { type: 'success', request, route: activatedRoute, node, rendered };
+    const { node, component, rendered } = await renderRouteChain(routeStates, signal);
+    return { type: 'success', request, route: activatedRoute, node, component, rendered };
   }
 
   async function runExternalNavigation(request: NavigationRequest, signal: AbortSignal): Promise<void> {
@@ -726,13 +780,14 @@ export function createRouter(config: RouterConfig): Router {
           requestState = null;
           phaseState = null;
           errorState = null;
+          settleRequest(request, true);
           navigateExternal(url);
           return;
         }
 
         const href = url.pathname + url.search + url.hash;
         window.history[redirect.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
-        requestNavigation(url);
+        void requestNavigation(url, 0, request.completion);
         return;
       }
 
@@ -744,6 +799,7 @@ export function createRouter(config: RouterConfig): Router {
       requestState = null;
       phaseState = null;
       errorState = null;
+      settleRequest(request, true);
       navigateExternal(request.url);
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return;
@@ -787,7 +843,10 @@ export function createRouter(config: RouterConfig): Router {
     switch (result.type) {
       case 'success': {
         const outlet = resolveOutlet();
-        if (outlet) render(outlet, result.node, result.route);
+        if (outlet) {
+          render(outlet, result.node, result.route);
+          emitOutletActivation(outlet, result.component);
+        }
         replaceActiveRender(result.rendered);
         currentState = result.route;
         requestState = null;
@@ -795,6 +854,7 @@ export function createRouter(config: RouterConfig): Router {
         errorState = null;
         window.dispatchEvent(new CustomEvent('routechange', { detail: result.route }));
         trace('Navigation completed', result.route.path);
+        settleRequest(result.request, true);
         return;
       }
       case 'redirect': {
@@ -809,13 +869,13 @@ export function createRouter(config: RouterConfig): Router {
 
         const url = resolveAppUrl(result.redirectTo, 'href');
         if (url.origin !== window.location.origin) {
-          requestExternalNavigation(url);
+          void requestExternalNavigation(url, result.request.completion);
           return;
         }
 
         const href = url.pathname + url.search + url.hash;
         window.history[result.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
-        requestNavigation(url, result.request.redirectCount + 1);
+        void requestNavigation(url, result.request.redirectCount + 1, result.request.completion);
         return;
       }
       case 'blocked': {
@@ -824,6 +884,7 @@ export function createRouter(config: RouterConfig): Router {
         phaseState = null;
         errorState = null;
         trace('Navigation blocked');
+        settleRequest(result.request, false);
         return;
       }
       case 'not-found': {
@@ -835,6 +896,7 @@ export function createRouter(config: RouterConfig): Router {
         phaseState = null;
         errorState = null;
         trace('Route not found', result.request.url.pathname);
+        settleRequest(result.request, false);
         return;
       }
       case 'error': {
@@ -847,6 +909,7 @@ export function createRouter(config: RouterConfig): Router {
         phaseState = null;
         errorState = result.error;
         trace('Navigation failed', result.error);
+        settleRequest(result.request, false);
         return;
       }
     }
@@ -887,13 +950,12 @@ export function createRouter(config: RouterConfig): Router {
     navigate(url);
   }
 
-  function navigate(target: string | URL, options: NavigationOptions = {}): void {
+  function navigate(target: string | URL, options: NavigationOptions = {}): Promise<boolean> {
     if (disposed) throw new Error('Cannot navigate with a disposed router');
     const url = resolveAppUrl(target, 'navigate');
 
     if (url.origin !== window.location.origin) {
-      requestExternalNavigation(url);
-      return;
+      return requestExternalNavigation(url);
     }
 
     if (!isInsideBase(url.pathname)) {
@@ -902,11 +964,11 @@ export function createRouter(config: RouterConfig): Router {
 
     const href = url.pathname + url.search + url.hash;
     window.history[options.replace ? 'replaceState' : 'pushState'](options.state ?? null, '', href);
-    requestNavigation(url);
+    return requestNavigation(url);
   }
 
-  function replace(target: string | URL, state?: unknown): void {
-    navigate(target, { replace: true, state });
+  function replace(target: string | URL, state?: unknown): Promise<boolean> {
+    return navigate(target, { replace: true, state });
   }
 
   function startRouter(): void {
@@ -927,12 +989,14 @@ export function createRouter(config: RouterConfig): Router {
   }
 
   function stopRouter(): void {
-    if (!started) return;
+    if (!started) {
+      cancelActiveNavigation();
+      return;
+    }
 
     window.removeEventListener('popstate', handlePopState);
     document.removeEventListener('click', handleClick);
-    activeController?.abort();
-    activeController = null;
+    cancelActiveNavigation();
     replaceActiveRender(null);
     clearOutlet();
     started = false;

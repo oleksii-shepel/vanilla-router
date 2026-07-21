@@ -150,6 +150,19 @@ idescribe('Router', () => {
       expect(router.state.routeConfig?.path).toBe('about');
     });
 
+    it('should resolve navigation after the route has rendered', async () => {
+      router = createRouter({
+        routes: [routeWithComponent('about', 'About')],
+        outlet,
+      });
+
+      const completed = await router.navigate('/about');
+
+      expect(completed).toBeTrue();
+      expect(router.state.current?.path).toBe('/about');
+      expect(outlet.textContent).toBe('About');
+    });
+
     it('should navigate to the home route', async () => {
       const config: RouterConfig = {
         routes: [
@@ -458,6 +471,22 @@ idescribe('Router', () => {
 
       expect(router.state.current).toBeNull();
       expect(router.state.pending).toBeFalse();
+    });
+
+    it('should resolve false when a guard blocks navigation', async () => {
+      router = createRouter({
+        routes: [{
+          path: 'protected',
+          loadComponent: () => Promise.resolve(createComponent('Protected')),
+          canActivate: [() => false],
+        }],
+        outlet,
+      });
+
+      const completed = await router.navigate('/protected');
+
+      expect(completed).toBeFalse();
+      expect(router.state.current).toBeNull();
     });
 
     it('should redirect when guard returns a redirect string', async () => {
