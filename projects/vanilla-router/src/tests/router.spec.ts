@@ -1587,6 +1587,7 @@ idescribe('Router', () => {
     it('should dispose the active component when navigating away', async () => {
       let disposedComponent = false;
       let abortedSignal = false;
+      let attachedAtDisposal = false;
 
       const config: RouterConfig = {
         routes: [
@@ -1603,6 +1604,7 @@ idescribe('Router', () => {
                 node,
                 dispose: () => {
                   disposedComponent = true;
+                  attachedAtDisposal = node.parentElement === outlet;
                 },
               };
             }),
@@ -1623,6 +1625,7 @@ idescribe('Router', () => {
 
       expect(disposedComponent).toBeTrue();
       expect(abortedSignal).toBeTrue();
+      expect(attachedAtDisposal).toBeTrue();
       expect(router.state.current?.path).toBe('/second');
     });
   });

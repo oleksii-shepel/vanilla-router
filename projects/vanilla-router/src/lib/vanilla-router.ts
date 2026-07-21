@@ -274,7 +274,10 @@ function emitOutletActivation(outlet: HTMLElement, component: unknown): void {
 
 function defaultRenderNotFound(outlet: HTMLElement): void {
   const heading = document.createElement('h1');
+  /* Legacy mojibake assignment removed.
   heading.textContent = '404 вЂ” Page Not Found';
+  heading.textContent = '404 \u2014 Page Not Found';
+  */
   heading.textContent = '404 \u2014 Page Not Found';
   outlet.replaceChildren(heading);
 }
@@ -842,12 +845,13 @@ export function createRouter(config: RouterConfig): Router {
 
     switch (result.type) {
       case 'success': {
+        // Dispose while the old component is still connected to its outlet.
+        replaceActiveRender(result.rendered);
         const outlet = resolveOutlet();
         if (outlet) {
           render(outlet, result.node, result.route);
           emitOutletActivation(outlet, result.component);
         }
-        replaceActiveRender(result.rendered);
         currentState = result.route;
         requestState = null;
         phaseState = null;

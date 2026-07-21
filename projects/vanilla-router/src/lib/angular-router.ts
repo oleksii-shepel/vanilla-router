@@ -30,7 +30,6 @@ import {
   ActivatedRoute,
   CanActivate,
   CanDeactivate,
-  DeactivationContext,
   NavigationContext,
   NavigationOptions,
   Resolve,
