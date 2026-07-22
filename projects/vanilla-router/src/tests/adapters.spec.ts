@@ -1,0 +1,100 @@
+import '@angular/compiler';
+import 'zone.js';
+
+import { Component, inject } from '@angular/core';
+import {
+  BrowserDynamicTestingModule,
+  platformBrowserDynamicTesting,
+} from '@angular/platform-browser-dynamic/testing';
+import { TestBed } from '@angular/core/testing';
+
+import {
+  VANILLA_ACTIVATED_ROUTE,
+  VanillaRouter,
+  VanillaRouterOutlet,
+  provideVanillaRouter,
+  type AngularRoutes,
+} from '../lib/angular-router';
+import {
+  STREAMIX_ROUTE,
+  StreamixLink,
+  StreamixOutlet,
+  StreamixRouter,
+  provideStreamixRouter,
+  type StreamixRoutes,
+} from '../lib/streamix-router';
+import { idescribe } from './env.spec';
+
+TestBed.initTestEnvironment(
+  BrowserDynamicTestingModule,
+  platformBrowserDynamicTesting(),
+);
+
+@Component({ standalone: true, template: 'Angular page: {{ route.path }}' })
+class AngularRoutePage {
+  readonly route = inject(VANILLA_ACTIVATED_ROUTE);
+}
+
+@Component({
+  standalone: true,
+  imports: [VanillaRouterOutlet],
+  template: '<router-outlet></router-outlet>',
+})
+class AngularRouterHost {}
+
+@Component({ standalone: true, template: 'Streamix page: {{ route.path }}' })
+class StreamixRoutePage {
+  readonly route = inject(STREAMIX_ROUTE);
+}
+
+@Component({
+  standalone: true,
+  imports: [StreamixLink, StreamixOutlet],
+  template: '<a streamixLink="/page">Page</a><streamix-outlet></streamix-outlet>',
+})
+class StreamixRouterHost {}
+
+idescribe('Angular router adapters', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('mounts Angular components and provides the activated route', async () => {
+    const routes: AngularRoutes = [
+      { path: 'page', component: AngularRoutePage },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [AngularRouterHost],
+      providers: [provideVanillaRouter(routes)],
+    }).createComponent(AngularRouterHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(VanillaRouter);
+    await router.navigateByUrl('/page');
+
+    expect(fixture.nativeElement.textContent).toContain('Angular page: /page');
+    expect(router.state.current?.config.path).toBe('page');
+  });
+
+  it('mounts Streamix components and resolves links with its base href', async () => {
+    window.history.replaceState(null, '', '/app/');
+    const routes: StreamixRoutes = [
+      { path: 'page', component: StreamixRoutePage },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [StreamixRouterHost],
+      providers: [provideStreamixRouter(routes, { baseHref: '/app/' })],
+    }).createComponent(StreamixRouterHost);
+    fixture.detectChanges();
+
+    const link = fixture.nativeElement.querySelector('a') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/app/page');
+
+    const router = TestBed.inject(StreamixRouter);
+    await router.navigate('/app/page');
+
+    expect(fixture.nativeElement.textContent).toContain('Streamix page: /page');
+    expect(router.state.current?.config.path).toBe('page');
+  });
+});

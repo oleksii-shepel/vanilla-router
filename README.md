@@ -1,54 +1,54 @@
 # Vanilla Router
 
-`vanilla-router` can render routes as regular DOM nodes or as Angular components. The Angular adapter is a focused replacement for the parts of Angular Router needed by an application shell: route matching, `<router-outlet>`, `[routerLink]`, standalone components, and lazy NgModules.
+`vanilla-router` renders regular DOM nodes. Streamix is its deliberately small Angular component bridge: it supports standalone components, lazy route arrays, and lazy NgModules without adopting Angular Router serializers or root-module configuration.
 
-## Angular setup
+## Streamix setup
 
 Configure it during bootstrap and import the outlet and link directives where their templates use them:
 
 ```ts
 import { bootstrapApplication } from '@angular/platform-browser';
-import { provideVanillaRouter, type AngularRoutes } from 'vanilla-router';
+import { provideStreamixRouter, type StreamixRoutes } from 'vanilla-router';
 
-const routes: AngularRoutes = [
+const routes: StreamixRoutes = [
   { path: '', component: HomeComponent },
   { path: 'settings', loadComponent: () => import('./settings.component').then(m => m.SettingsComponent) },
   { path: 'admin', loadChildren: () => import('./admin/admin.module').then(m => m.AdminModule) },
 ];
 
 bootstrapApplication(AppComponent, {
-  providers: [provideVanillaRouter(routes)],
+  providers: [provideStreamixRouter(routes)],
 });
 ```
 
 ```ts
 import { Component } from '@angular/core';
-import { VanillaRouterLink, VanillaRouterOutlet } from 'vanilla-router';
+import { StreamixLink, StreamixOutlet } from 'vanilla-router';
 
 @Component({
   standalone: true,
-  imports: [VanillaRouterLink, VanillaRouterOutlet],
+  imports: [StreamixLink, StreamixOutlet],
   template: `
-    <a routerLink="/settings">Settings</a>
-    <router-outlet />
+    <a streamixLink="/settings">Settings</a>
+    <streamix-outlet />
   `,
 })
 export class AppComponent {}
 ```
 
-Nested routes use the same `<router-outlet>` directive in their parent component. Routed components can inject `VANILLA_ACTIVATED_ROUTE` to access the matched URL, parameters, query parameters, and route data, or `VANILLA_ROUTE_RENDER_CONTEXT` to access navigation and destroy signals.
+Nested routes use the same `<streamix-outlet>` directive in their parent component. Routed components can inject `STREAMIX_ROUTE` to access the matched URL, parameters, query parameters, and route data, or `STREAMIX_CONTEXT` to access navigation and destroy signals.
 
 ## Lazy NgModules
 
-A lazy module registers its child routes with `VanillaRouterModule.forChild`:
+A lazy module registers its child routes with `StreamixRouterModule.forChild`:
 
 ```ts
 import { NgModule } from '@angular/core';
-import { VanillaRouterModule } from 'vanilla-router';
+import { StreamixRouterModule } from 'vanilla-router';
 
 @NgModule({
   imports: [
-    VanillaRouterModule.forChild([
+    StreamixRouterModule.forChild([
       { path: '', component: AdminHomeComponent },
       { path: 'users', component: UsersComponent },
     ]),

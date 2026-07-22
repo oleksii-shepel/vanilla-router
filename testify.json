@@ -8,6 +8,7 @@
   "exclude": [
     "**/node_modules/**",
     "**/angular-router.ts",
+    "**/streamix-router.ts",
     "**/index.ts"
   ],
   "preserveOutputs": false,
