@@ -54,6 +54,38 @@ class StreamixRoutePage {
 })
 class StreamixRouterHost {}
 
+@Component({
+  standalone: true,
+  imports: [StreamixOutlet],
+  template: '<streamix-outlet (activate)="onActivate($event)" (deactivate)="onDeactivate($event)" />',
+})
+class StreamixParentPage {
+  static activated: unknown[] = [];
+  static deactivated: unknown[] = [];
+
+  onActivate(component: unknown): void {
+    StreamixParentPage.activated.push(component);
+  }
+
+  onDeactivate(component: unknown): void {
+    StreamixParentPage.deactivated.push(component);
+  }
+}
+
+@Component({
+  standalone: true,
+  selector: 'streamix-child-page',
+  template: 'Nested Streamix page',
+})
+class StreamixChildPage {}
+
+@Component({
+  standalone: true,
+  selector: 'streamix-other-page',
+  template: 'Other Streamix page',
+})
+class StreamixOtherPage {}
+
 idescribe('Angular router adapters', () => {
   afterEach(() => {
     TestBed.resetTestingModule();
@@ -96,5 +128,32 @@ idescribe('Angular router adapters', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Streamix page: /page');
     expect(router.state.current?.config.path).toBe('page');
+  });
+
+  it('emits lifecycle events from nested Streamix outlets', async () => {
+    StreamixParentPage.activated = [];
+    StreamixParentPage.deactivated = [];
+    const routes: StreamixRoutes = [
+      {
+        path: 'parent',
+        component: StreamixParentPage,
+        children: [{ path: 'child', component: StreamixChildPage }],
+      },
+      { path: 'other', component: StreamixOtherPage },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [StreamixRouterHost],
+      providers: [provideStreamixRouter(routes)],
+    }).createComponent(StreamixRouterHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(StreamixRouter);
+    await router.navigate('/parent/child');
+    expect(StreamixParentPage.activated.length).toBe(1);
+    expect(StreamixParentPage.activated[0]).toEqual(jasmine.any(StreamixChildPage));
+
+    await router.navigate('/other');
+    expect(StreamixParentPage.deactivated.length).toBe(1);
+    expect(StreamixParentPage.deactivated[0]).toEqual(jasmine.any(StreamixChildPage));
   });
 });

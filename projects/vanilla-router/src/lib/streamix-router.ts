@@ -6,18 +6,19 @@ import {
   ElementRef,
   EnvironmentInjector,
   EnvironmentProviders,
+  EventEmitter,
   Injectable,
   InjectionToken,
   Injector,
   Input,
   ModuleWithProviders,
   NgModule,
+  Output,
   Type,
   createComponent,
   createNgModule,
   inject,
   makeEnvironmentProviders,
-  output,
   runInInjectionContext,
   signal,
 } from '@angular/core';
@@ -195,10 +196,17 @@ function resolveHref(target: string | URL, baseHref: string): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-function createAngularRenderer(
-  appRef: ApplicationRef,
-  routerOutletInstance?: StreamixOutlet,
-): RenderComponent {
+function emitOutletEvent(
+  host: HTMLElement,
+  type: 'vanilla-router-activate' | 'vanilla-router-deactivate',
+  component: unknown,
+): void {
+  host.parentElement
+    ?.closest<HTMLElement>(`[${OUTLET_ATTRIBUTE}]`)
+    ?.dispatchEvent(new CustomEvent(type, { detail: component }));
+}
+
+function createAngularRenderer(appRef: ApplicationRef): RenderComponent {
   return (component, environmentInjector) =>
     (route, context) => {
       const host = document.createElement('streamix-view');
@@ -233,12 +241,6 @@ function createAngularRenderer(
         throw error;
       }
 
-      queueMicrotask(() => {
-        if (!disposed) {
-          routerOutletInstance?.activate.emit(ref.instance);
-        }
-      });
-
       return {
         node: host,
         component: ref.instance,
@@ -247,7 +249,7 @@ function createAngularRenderer(
           if (disposed) return;
           disposed = true;
 
-          routerOutletInstance?.deactivate.emit(ref.instance);
+          emitOutletEvent(host, 'vanilla-router-deactivate', ref.instance);
 
           try {
             if (attached) {
@@ -434,7 +436,7 @@ export class StreamixRouter {
     const modules = new ModuleRegistry();
     const context: AdapterContext = {
       injector: this.injector,
-      render: createAngularRenderer(this.appRef, outletDirective),
+      render: createAngularRenderer(this.appRef),
       modules,
     };
 
@@ -524,13 +526,24 @@ export class StreamixOutlet {
   private readonly element = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly activate = output<unknown>();
-  readonly deactivate = output<unknown>();
+  @Output() readonly activate = new EventEmitter<unknown>();
+  @Output() readonly deactivate = new EventEmitter<unknown>();
 
   constructor() {
+    const onActivate = (event: Event) =>
+      this.activate.emit((event as CustomEvent<unknown>).detail);
+    const onDeactivate = (event: Event) =>
+      this.deactivate.emit((event as CustomEvent<unknown>).detail);
+
+    this.element.addEventListener('vanilla-router-activate', onActivate);
+    this.element.addEventListener('vanilla-router-deactivate', onDeactivate);
     this.router.connect(this.element, this);
 
-    this.destroyRef.onDestroy(() => this.router.disconnect(this.element));
+    this.destroyRef.onDestroy(() => {
+      this.element.removeEventListener('vanilla-router-activate', onActivate);
+      this.element.removeEventListener('vanilla-router-deactivate', onDeactivate);
+      this.router.disconnect(this.element);
+    });
   }
 }
 

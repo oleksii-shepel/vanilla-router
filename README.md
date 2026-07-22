@@ -36,7 +36,7 @@ import { StreamixLink, StreamixOutlet } from 'vanilla-router';
 export class AppComponent {}
 ```
 
-Nested routes use the same `<streamix-outlet>` directive in their parent component. Routed components can inject `STREAMIX_ROUTE` to access the matched URL, parameters, query parameters, and route data, or `STREAMIX_CONTEXT` to access navigation and destroy signals.
+Nested routes use the same `<streamix-outlet>` directive in their parent component. Routed components can inject `STREAMIX_ROUTE` to access the matched URL, parameters, query parameters, and route data, or `STREAMIX_ROUTE_CONTEXT` to access navigation and destroy signals.
 
 ## Lazy NgModules
 

@@ -222,13 +222,22 @@ export class VanillaRouter implements OnDestroy {
           if (isRouteArray(loaded)) return this.toVanillaRoutes(loaded, environmentInjector);
 
           const moduleRef = createNgModule(loaded, environmentInjector);
-          this.lazyModuleRefs.add(moduleRef);
-          const routeGroups = moduleRef.injector.get(VANILLA_ROUTER_ROUTES, []);
-          const childRoutes = routeGroups.flat();
-          if (childRoutes.length === 0) {
-            throw new Error('Lazy NgModule has no routes. Import VanillaRouterModule.forChild(routes).');
+          try {
+            const routeGroups = moduleRef.injector.get(VANILLA_ROUTER_ROUTES, []);
+            const childRoutes = routeGroups.flat();
+            if (childRoutes.length === 0) {
+              throw new Error('Lazy NgModule has no routes. Import VanillaRouterModule.forChild(routes).');
+            }
+            const adaptedRoutes = this.toVanillaRoutes(
+              childRoutes,
+              moduleRef.injector as EnvironmentInjector,
+            );
+            this.lazyModuleRefs.add(moduleRef);
+            return adaptedRoutes;
+          } catch (error) {
+            moduleRef.destroy();
+            throw error;
           }
-          return this.toVanillaRoutes(childRoutes, moduleRef.injector as EnvironmentInjector);
         }
         : undefined,
     };
