@@ -1,7 +1,9 @@
 import { APP_BASE_HREF } from '@angular/common';
 import {
   ApplicationRef,
+  ChangeDetectorRef,
   ComponentRef,
+  DestroyRef,
   Directive,
   ElementRef,
   EnvironmentInjector,
@@ -26,6 +28,16 @@ import {
   runInInjectionContext,
 } from '@angular/core';
 
+import {
+  resolveHref,
+  unwrapDefault,
+  watchRouterLocation,
+} from './adapter-utils';
+import {
+  OUTLET_ACTIVATE_EVENT,
+  OUTLET_DEACTIVATE_EVENT,
+  dispatchOutletLifecycleEvent,
+} from './router-events';
 import {
   ActivatedRoute,
   CanActivate,
@@ -79,12 +91,6 @@ export const VANILLA_ROUTE_RENDER_CONTEXT = new InjectionToken<RouteRenderContex
 
 const VANILLA_ROUTER_CONFIGURATION = new InjectionToken<RouterConfiguration>('VANILLA_ROUTER_CONFIGURATION');
 const VANILLA_ROUTER_ROUTES = new InjectionToken<AngularRoutes[]>('VANILLA_ROUTER_ROUTES');
-
-function unwrapDefault<T>(value: T | { default: T }): T {
-  return value !== null && typeof value === 'object' && 'default' in value
-    ? value.default
-    : value as T;
-}
 
 function isRouteArray(value: AngularRoutes | Type<unknown>): value is AngularRoutes {
   return Array.isArray(value);
@@ -153,7 +159,8 @@ export class VanillaRouter implements OnDestroy {
 
   href(target: string | readonly unknown[]): string {
     const url = linkTarget(target);
-    return this.router?.href(url) ?? url;
+    return this.router?.href(url) ??
+      resolveHref(url, this.configuration.baseHref ?? this.baseHref);
   }
 
   registerOutlet(outlet: HTMLElement): void {
@@ -167,6 +174,9 @@ export class VanillaRouter implements OnDestroy {
         baseHref: this.configuration.baseHref ?? this.baseHref,
         enableTracing: this.configuration.enableTracing,
         maxRedirects: this.configuration.maxRedirects,
+        onOutletActivate: (target, component) => {
+          dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
+        },
       });
     }
 
@@ -299,7 +309,11 @@ export class VanillaRouter implements OnDestroy {
   private destroyComponent(componentRef: ComponentRef<unknown>, hostElement: HTMLElement): void {
     const outlet = hostElement.parentElement;
     if (outlet?.matches('[data-router-outlet]')) {
-      outlet.dispatchEvent(new CustomEvent('vanilla-router-deactivate', { detail: componentRef.instance }));
+      dispatchOutletLifecycleEvent(
+        outlet,
+        OUTLET_DEACTIVATE_EVENT,
+        componentRef.instance,
+      );
     }
     this.applicationRef.detachView(componentRef.hostView);
     componentRef.destroy();
@@ -324,12 +338,12 @@ export class VanillaRouterOutlet implements OnDestroy {
     this.router.unregisterOutlet(this.element.nativeElement);
   }
 
-  @HostListener('vanilla-router-activate', ['$event'])
+  @HostListener(OUTLET_ACTIVATE_EVENT, ['$event'])
   onActivate(event: Event): void {
     this.activate.emit((event as CustomEvent<unknown>).detail);
   }
 
-  @HostListener('vanilla-router-deactivate', ['$event'])
+  @HostListener(OUTLET_DEACTIVATE_EVENT, ['$event'])
   onDeactivate(event: Event): void {
     this.deactivate.emit((event as CustomEvent<unknown>).detail);
   }
@@ -338,17 +352,21 @@ export class VanillaRouterOutlet implements OnDestroy {
 /** Minimal Angular-compatible `[routerLink]` directive. */
 @Directive({ selector: '[routerLink]', standalone: true })
 export class VanillaRouterLink {
+  private readonly changeDetectorRef = inject(ChangeDetectorRef);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(VanillaRouter);
   private target: string | readonly unknown[] = '';
+  @HostBinding('attr.href') href = '';
+
+  constructor() {
+    watchRouterLocation(this.destroyRef, () => this.refreshHref());
+    this.refreshHref();
+  }
 
   @Input('routerLink')
   set routerLink(value: string | readonly unknown[] | null | undefined) {
     this.target = value ?? '';
-  }
-
-  @HostBinding('attr.href')
-  get href(): string {
-    return this.router.href(this.target);
+    this.refreshHref();
   }
 
   @HostListener('click', ['$event'])
@@ -368,6 +386,11 @@ export class VanillaRouterLink {
     event.preventDefault();
     void this.router.navigate(this.target).catch(() => undefined);
     return false;
+  }
+
+  private refreshHref(): void {
+    this.href = this.router.href(this.target);
+    this.changeDetectorRef.markForCheck();
   }
 }
 

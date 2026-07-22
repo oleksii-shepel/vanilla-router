@@ -11,6 +11,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   VANILLA_ACTIVATED_ROUTE,
   VanillaRouter,
+  VanillaRouterLink,
   VanillaRouterOutlet,
   provideVanillaRouter,
   type AngularRoutes,
@@ -42,6 +43,13 @@ class AngularRoutePage {
 })
 class AngularRouterHost {}
 
+@Component({
+  standalone: true,
+  imports: [VanillaRouterLink, VanillaRouterOutlet],
+  template: '<a routerLink="edit">Edit</a><router-outlet></router-outlet>',
+})
+class AngularRelativeLinkHost {}
+
 @Component({ standalone: true, template: 'Streamix page: {{ route.path }}' })
 class StreamixRoutePage {
   readonly route = inject(STREAMIX_ROUTE);
@@ -53,6 +61,13 @@ class StreamixRoutePage {
   template: '<a streamixLink="/page">Page</a><streamix-outlet></streamix-outlet>',
 })
 class StreamixRouterHost {}
+
+@Component({
+  standalone: true,
+  imports: [StreamixLink, StreamixOutlet],
+  template: '<a streamixLink="edit">Edit</a><streamix-outlet></streamix-outlet>',
+})
+class StreamixRelativeLinkHost {}
 
 @Component({
   standalone: true,
@@ -128,6 +143,52 @@ idescribe('Angular router adapters', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Streamix page: /page');
     expect(router.state.current?.config.path).toBe('page');
+  });
+
+  it('refreshes VanillaRouterLink href when navigation changes the relative base URL', async () => {
+    const routes: AngularRoutes = [
+      { path: 'users/:id', component: AngularRoutePage },
+      { path: 'teams/:id', component: AngularRoutePage },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [AngularRelativeLinkHost],
+      providers: [provideVanillaRouter(routes)],
+    }).createComponent(AngularRelativeLinkHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(VanillaRouter);
+    const link = fixture.nativeElement.querySelector('a') as HTMLAnchorElement;
+
+    await router.navigateByUrl('/users/123');
+    fixture.detectChanges();
+    expect(link.getAttribute('href')).toBe('/users/edit');
+
+    await router.navigateByUrl('/teams/123');
+    fixture.detectChanges();
+    expect(link.getAttribute('href')).toBe('/teams/edit');
+  });
+
+  it('refreshes StreamixLink href when navigation changes the relative base URL', async () => {
+    const routes: StreamixRoutes = [
+      { path: 'users/:id', component: StreamixRoutePage },
+      { path: 'teams/:id', component: StreamixRoutePage },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [StreamixRelativeLinkHost],
+      providers: [provideStreamixRouter(routes)],
+    }).createComponent(StreamixRelativeLinkHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(StreamixRouter);
+    const link = fixture.nativeElement.querySelector('a') as HTMLAnchorElement;
+
+    await router.navigate('/users/123');
+    fixture.detectChanges();
+    expect(link.getAttribute('href')).toBe('/users/edit');
+
+    await router.navigate('/teams/123');
+    fixture.detectChanges();
+    expect(link.getAttribute('href')).toBe('/teams/edit');
   });
 
   it('emits lifecycle events from nested Streamix outlets', async () => {

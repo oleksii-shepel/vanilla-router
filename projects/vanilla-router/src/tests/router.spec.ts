@@ -163,6 +163,30 @@ idescribe('Router', () => {
       expect(outlet.textContent).toBe('About');
     });
 
+    it('should notify outlet activation through the config hook', async () => {
+      const onOutletActivate = jasmine.createSpy('onOutletActivate');
+
+      router = createRouter({
+        routes: [{
+          path: 'about',
+          loadComponent: () => Promise.resolve(() => ({
+            node: document.createTextNode('About'),
+            component: { kind: 'about-component' },
+          })),
+        }],
+        outlet,
+        onOutletActivate,
+      });
+
+      await router.navigate('/about');
+
+      expect(onOutletActivate).toHaveBeenCalledTimes(1);
+      expect(onOutletActivate).toHaveBeenCalledWith(
+        outlet,
+        jasmine.objectContaining({ kind: 'about-component' }),
+      );
+    });
+
     it('should navigate to the home route', async () => {
       const config: RouterConfig = {
         routes: [
@@ -765,6 +789,31 @@ idescribe('Router', () => {
 
       expect(router.state.current?.path).toBe('/confirm');
       expect(outlet.textContent).toBe('Confirm');
+    });
+
+    it('should warn when canDeactivate redirects to the pending URL', async () => {
+      const warnSpy = spyOn(console, 'warn');
+
+      router = createRouter({
+        routes: [
+          {
+            path: 'edit',
+            loadComponent: () => Promise.resolve(createComponent('Edit')),
+            canDeactivate: [() => ({ redirectTo: '/target', replace: true })],
+          },
+          routeWithComponent('target', 'Target'),
+        ],
+        outlet,
+      });
+
+      await router.navigate('/edit');
+      await router.navigate('/target');
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[Router] Ignoring canDeactivate redirect to the pending URL',
+        '/target',
+      );
+      expect(router.state.current?.path).toBe('/target');
     });
   });
 

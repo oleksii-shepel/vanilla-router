@@ -1,3 +1,5 @@
+import { dispatchRouterLocationChange } from './router-events';
+
 type MaybePromise<T> = T | PromiseLike<T>;
 
 export type RouteParams = Readonly<Record<string, string>>;
@@ -108,6 +110,7 @@ export interface RouterConfig {
   /** Skips programmatic navigation to the active URL when set to `'ignore'`. */
   onSameUrlNavigation?: 'ignore';
   navigateExternal?: (url: URL) => void;
+  onOutletActivate?: (outlet: HTMLElement, component: unknown) => void;
   render?: (outlet: HTMLElement, node: Node, route: ActivatedRoute) => void;
   renderNotFound?: (outlet: HTMLElement, url: URL) => void;
   renderError?: (outlet: HTMLElement, error: unknown) => void;
@@ -276,10 +279,6 @@ function defaultRender(outlet: HTMLElement, node: Node): void {
   outlet.replaceChildren(node);
 }
 
-function emitOutletActivation(outlet: HTMLElement, component: unknown): void {
-  outlet.dispatchEvent(new CustomEvent('vanilla-router-activate', { detail: component }));
-}
-
 function defaultRenderNotFound(outlet: HTMLElement): void {
   const heading = document.createElement('h1');
   /* Legacy mojibake assignment removed.
@@ -334,6 +333,10 @@ export function createRouter(config: RouterConfig): Router {
 
   function trace(message: string, ...values: unknown[]): void {
     if (config.enableTracing) console.debug(`[Router] ${message}`, ...values);
+  }
+
+  function warn(message: string, ...values: unknown[]): void {
+    console.warn(`[Router] ${message}`, ...values);
   }
 
   function resolveOutlet(): HTMLElement | null {
@@ -405,7 +408,14 @@ export function createRouter(config: RouterConfig): Router {
 
   function restoreActiveUrl(): void {
     const href = activeHref();
-    if (href) window.history.replaceState(window.history.state, '', href);
+    if (href) {
+      window.history.replaceState(window.history.state, '', href);
+      dispatchRouterLocationChange();
+    }
+  }
+
+  function notifyOutletActivate(outlet: HTMLElement, component: unknown): void {
+    config.onOutletActivate?.(outlet, component);
   }
 
   function createCompletion(): { completion: NavigationCompletion; promise: Promise<boolean> } {
@@ -541,6 +551,10 @@ export function createRouter(config: RouterConfig): Router {
         if (redirect) {
           const redirectUrl = resolveAppUrl(redirect.redirectTo, 'href');
           if (redirectUrl.href === nextUrl.href) {
+            warn(
+              'Ignoring canDeactivate redirect to the pending URL',
+              redirect.redirectTo,
+            );
             continue;
           }
           return redirect;
@@ -613,7 +627,7 @@ export function createRouter(config: RouterConfig): Router {
           throw new Error(`Route "${routeState.config.path}" rendered no nested outlet`);
         }
         outlet.replaceChildren(child.node);
-        emitOutletActivation(outlet, child.component);
+        notifyOutletActivate(outlet, child.component);
       }
 
       return output;
@@ -812,6 +826,7 @@ export function createRouter(config: RouterConfig): Router {
 
         const href = url.pathname + url.search + url.hash;
         window.history[redirect.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
+        dispatchRouterLocationChange();
         void requestNavigation(url, 0, request.completion);
         return;
       }
@@ -872,7 +887,7 @@ export function createRouter(config: RouterConfig): Router {
         const outlet = resolveOutlet();
         if (outlet) {
           render(outlet, result.node, result.route);
-          emitOutletActivation(outlet, result.component);
+          notifyOutletActivate(outlet, result.component);
         }
         currentState = result.route;
         requestState = null;
@@ -901,6 +916,7 @@ export function createRouter(config: RouterConfig): Router {
 
         const href = url.pathname + url.search + url.hash;
         window.history[result.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
+        dispatchRouterLocationChange();
         void requestNavigation(url, result.request.redirectCount + 1, result.request.completion);
         return;
       }
@@ -990,6 +1006,7 @@ export function createRouter(config: RouterConfig): Router {
 
     const href = url.pathname + url.search + url.hash;
     window.history[options.replace ? 'replaceState' : 'pushState'](options.state ?? null, '', href);
+    dispatchRouterLocationChange();
     return requestNavigation(url);
   }
 

@@ -1,6 +1,7 @@
 import { APP_BASE_HREF } from '@angular/common';
 import {
   ApplicationRef,
+  ChangeDetectorRef,
   DestroyRef,
   Directive,
   ElementRef,
@@ -19,10 +20,22 @@ import {
   createNgModule,
   inject,
   makeEnvironmentProviders,
-  runInInjectionContext,
   signal,
 } from '@angular/core';
 
+import {
+  ModuleRegistry,
+  resolveHref,
+  runWithInjector,
+  targetHref,
+  unwrapDefault,
+  watchRouterLocation,
+} from './adapter-utils';
+import {
+  OUTLET_ACTIVATE_EVENT,
+  OUTLET_DEACTIVATE_EVENT,
+  dispatchOutletLifecycleEvent,
+} from './router-events';
 import {
   type ActivatedRoute,
   type DeactivationContext,
@@ -85,10 +98,6 @@ interface RouterConfiguration extends StreamixRouterOptions {
   readonly routes: StreamixRoutes;
 }
 
-interface Destroyable {
-  destroy(): void;
-}
-
 interface AdapterContext {
   readonly injector: EnvironmentInjector;
   readonly render: RenderComponent;
@@ -108,29 +117,6 @@ const STREAMIX_MODULE_ROUTES =
 
 const OUTLET_ATTRIBUTE = 'data-router-outlet';
 
-class ModuleRegistry {
-  private readonly refs: Destroyable[] = [];
-
-  add(ref: Destroyable): void {
-    this.refs.push(ref);
-  }
-
-  dispose(): void {
-    for (let index = this.refs.length - 1; index >= 0; index--) {
-      try {
-        this.refs[index].destroy();
-      } catch {}
-    }
-    this.refs.length = 0;
-  }
-}
-
-function unwrapDefault<T>(value: T | { default: T }): T {
-  return value !== null && typeof value === 'object' && 'default' in value
-    ? (value as { default: T }).default
-    : (value as T);
-}
-
 function isRouteArray(
   value: StreamixRoutes | Type<unknown>,
 ): value is StreamixRoutes {
@@ -142,63 +128,12 @@ function execute<TContext, TResult>(
   handler: (context: TContext) => MaybePromise<TResult>,
   context: TContext,
 ): Promise<TResult> {
-  return runInInjectionContext(injector, () => Promise.resolve(handler(context)));
-}
-
-function normalizeRedirect(value: boolean | string | URL): boolean | string {
-  return value instanceof URL ? value.href : value;
-}
-
-function normalizeBaseHref(value: string): string {
-  const base = value.trim() || '/';
-  return base.endsWith('/') ? base : `${base}/`;
-}
-
-function targetHref(target: string | URL): string {
-  return target instanceof URL
-    ? `${target.pathname}${target.search}${target.hash}`
-    : target;
-}
-
-function resolveHref(target: string | URL, baseHref: string): string {
-  const href = targetHref(target);
-
-  if (href === '' || /^[a-z][a-z\d+\-.]*:/i.test(href)) {
-    return href;
-  }
-
-  if (href.startsWith('?') || href.startsWith('#')) {
-    const url = new URL(href, window.location.href);
-    return `${url.pathname}${url.search}${url.hash}`;
-  }
-
-  const base = normalizeBaseHref(baseHref);
-  if (href.startsWith('/')) {
-    const url = new URL(href, window.location.origin);
-    const basePath = base === '/' ? '/' : base.slice(0, -1);
-    if (
-      basePath !== '/' &&
-      url.pathname !== basePath &&
-      !url.pathname.startsWith(`${basePath}/`)
-    ) {
-      url.pathname = `${basePath}/${url.pathname.slice(1)}`;
-    }
-    return `${url.pathname}${url.search}${url.hash}`;
-  }
-
-  const relativeBase =
-    base === '/' ||
-    window.location.pathname === base.slice(0, -1) ||
-    window.location.pathname.startsWith(base)
-      ? window.location.href
-      : `${window.location.origin}${base}`;
-  const url = new URL(href, relativeBase);
-  return `${url.pathname}${url.search}${url.hash}`;
+  return runWithInjector(injector, handler, context);
 }
 
 function emitOutletEvent(
   host: HTMLElement,
-  type: 'vanilla-router-activate' | 'vanilla-router-deactivate',
+  type: typeof OUTLET_ACTIVATE_EVENT | typeof OUTLET_DEACTIVATE_EVENT,
   component: unknown,
 ): void {
   host.parentElement
@@ -249,7 +184,7 @@ function createAngularRenderer(appRef: ApplicationRef): RenderComponent {
           if (disposed) return;
           disposed = true;
 
-          emitOutletEvent(host, 'vanilla-router-deactivate', ref.instance);
+          emitOutletEvent(host, OUTLET_DEACTIVATE_EVENT, ref.instance);
 
           try {
             if (attached) {
@@ -291,8 +226,10 @@ function adaptBeforeEnter(
   injector: EnvironmentInjector,
 ): Route['canActivate'] {
   return handlers?.map(
-    (handler) => async (context) =>
-      normalizeRedirect(await execute(injector, handler, context)),
+    (handler) => async (context) => {
+      const value = await execute(injector, handler, context);
+      return value instanceof URL ? value.href : value;
+    },
   );
 }
 
@@ -429,7 +366,7 @@ export class StreamixRouter {
       : '';
   }
 
-  connect(outlet: HTMLElement, outletDirective?: StreamixOutlet): void {
+  connect(outlet: HTMLElement): void {
     if (this.outlet === outlet) return;
     if (this.outlet) return;
 
@@ -447,6 +384,9 @@ export class StreamixRouter {
       enableTracing: this.configuration.enableTracing,
       maxRedirects: this.configuration.maxRedirects,
       onSameUrlNavigation: this.configuration.onSameUrlNavigation,
+      onOutletActivate: (target, component) => {
+        dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
+      },
     });
 
     try {
@@ -535,13 +475,13 @@ export class StreamixOutlet {
     const onDeactivate = (event: Event) =>
       this.deactivate.emit((event as CustomEvent<unknown>).detail);
 
-    this.element.addEventListener('vanilla-router-activate', onActivate);
-    this.element.addEventListener('vanilla-router-deactivate', onDeactivate);
-    this.router.connect(this.element, this);
+    this.element.addEventListener(OUTLET_ACTIVATE_EVENT, onActivate);
+    this.element.addEventListener(OUTLET_DEACTIVATE_EVENT, onDeactivate);
+    this.router.connect(this.element);
 
     this.destroyRef.onDestroy(() => {
-      this.element.removeEventListener('vanilla-router-activate', onActivate);
-      this.element.removeEventListener('vanilla-router-deactivate', onDeactivate);
+      this.element.removeEventListener(OUTLET_ACTIVATE_EVENT, onActivate);
+      this.element.removeEventListener(OUTLET_DEACTIVATE_EVENT, onDeactivate);
       this.router.disconnect(this.element);
     });
   }
@@ -556,16 +496,21 @@ export class StreamixOutlet {
   },
 })
 export class StreamixLink {
+  private readonly changeDetectorRef = inject(ChangeDetectorRef);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(StreamixRouter);
   private target: string | URL = '';
+  href = '';
+
+  constructor() {
+    watchRouterLocation(this.destroyRef, () => this.refreshHref());
+    this.refreshHref();
+  }
 
   @Input('streamixLink')
   set streamixLink(value: string | URL | null | undefined) {
     this.target = value ?? '';
-  }
-
-  get href(): string {
-    return this.router.href(this.target);
+    this.refreshHref();
   }
 
   onClick(event: MouseEvent): void {
@@ -580,6 +525,11 @@ export class StreamixLink {
     void this.router
       .navigate(this.target)
       .catch(reportNavigationError);
+  }
+
+  private refreshHref(): void {
+    this.href = this.router.href(this.target);
+    this.changeDetectorRef.markForCheck();
   }
 }
 
