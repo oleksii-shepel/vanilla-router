@@ -36,7 +36,7 @@ import { VanillaRouterLink, VanillaRouterOutlet } from 'vanilla-router';
 export class AppComponent {}
 ```
 
-Nested routes use the same `<router-outlet>` directive in their parent component. Routed components can inject `VANILLA_ACTIVATED_ROUTE` to access the matched URL, parameters, query parameters, and route data.
+Nested routes use the same `<router-outlet>` directive in their parent component. Routed components can inject `VANILLA_ACTIVATED_ROUTE` to access the matched URL, parameters, query parameters, and route data, or `VANILLA_ROUTE_RENDER_CONTEXT` to access navigation and destroy signals.
 
 ## Lazy NgModules
 

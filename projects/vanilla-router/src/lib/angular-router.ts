@@ -35,6 +35,7 @@ import {
   Resolve,
   Route,
   RouteComponent,
+  RouteRenderContext,
   Router,
   RouterState,
   createRouter,
@@ -70,6 +71,11 @@ interface RouterConfiguration extends VanillaRouterOptions {
 
 /** Inject this token from a routed component to read its matched URL, params, and data. */
 export const VANILLA_ACTIVATED_ROUTE = new InjectionToken<ActivatedRoute>('VANILLA_ACTIVATED_ROUTE');
+
+/** Inject this token from a routed component to access navigation and destroy signals. */
+export const VANILLA_ROUTE_RENDER_CONTEXT = new InjectionToken<RouteRenderContext>(
+  'VANILLA_ROUTE_RENDER_CONTEXT'
+);
 
 const VANILLA_ROUTER_CONFIGURATION = new InjectionToken<RouterConfiguration>('VANILLA_ROUTER_CONFIGURATION');
 const VANILLA_ROUTER_ROUTES = new InjectionToken<AngularRoutes[]>('VANILLA_ROUTER_ROUTES');
@@ -128,7 +134,17 @@ export class VanillaRouter implements OnDestroy {
   }
 
   navigateByUrl(target: string | URL, options?: NavigationOptions): Promise<boolean> {
-    return this.requireRouter().navigate(target, options);
+    if (!this.router) {
+      return Promise.reject(
+        new Error('VanillaRouter needs a <router-outlet> before it can navigate.')
+      );
+    }
+
+    try {
+      return this.router.navigate(target, options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   navigate(commands: string | readonly unknown[], options?: NavigationOptions): Promise<boolean> {
@@ -136,7 +152,8 @@ export class VanillaRouter implements OnDestroy {
   }
 
   href(target: string | readonly unknown[]): string {
-    return this.requireRouter().href(linkTarget(target));
+    const url = linkTarget(target);
+    return this.router?.href(url) ?? url;
   }
 
   registerOutlet(outlet: HTMLElement): void {
@@ -249,10 +266,13 @@ export class VanillaRouter implements OnDestroy {
   }
 
   private angularComponent(component: Type<unknown>, environmentInjector: EnvironmentInjector): RouteComponent {
-    return (route) => {
+    return (route, context) => {
       const hostElement = document.createElement('vanilla-router-view');
       const elementInjector = Injector.create({
-        providers: [{ provide: VANILLA_ACTIVATED_ROUTE, useValue: route }],
+        providers: [
+          { provide: VANILLA_ACTIVATED_ROUTE, useValue: route },
+          { provide: VANILLA_ROUTE_RENDER_CONTEXT, useValue: context },
+        ],
         parent: environmentInjector,
       });
       const componentRef = createComponent(component, { environmentInjector, elementInjector, hostElement });
@@ -325,8 +345,19 @@ export class VanillaRouterLink {
   @HostListener('click', ['$event'])
   onClick(event: MouseEvent): boolean {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return true;
+
+    const link = event.currentTarget;
+    if (
+      link instanceof HTMLAnchorElement &&
+      (link.target && link.target !== '_self' ||
+        link.hasAttribute('download') ||
+        link.rel.split(/\s+/).includes('external'))
+    ) {
+      return true;
+    }
+
     event.preventDefault();
-    void this.router.navigate(this.target);
+    void this.router.navigate(this.target).catch(() => undefined);
     return false;
   }
 }
