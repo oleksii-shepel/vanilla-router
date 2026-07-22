@@ -10,7 +10,6 @@ import {
   InjectionToken,
   Injector,
   Input,
-  InputSignal,
   ModuleWithProviders,
   NgModule,
   Type,
@@ -119,9 +118,7 @@ class ModuleRegistry {
     for (let index = this.refs.length - 1; index >= 0; index--) {
       try {
         this.refs[index].destroy();
-      } catch {
-        // Prevent disposal errors from halting teardown loop
-      }
+      } catch {}
     }
     this.refs.length = 0;
   }
@@ -259,8 +256,7 @@ function createAngularRenderer(
             }
           } finally {
             ref.destroy();
-            // Remove lingering DOM node physically to avoid detachment leaks
-            host.remove();
+            host.remove(); // Clean up lingering host DOM node physically
           }
         },
       };
