@@ -276,9 +276,80 @@ idescribe('Router', () => {
 
       expect(router.state.current?.url.hash).toBe('#section');
     });
+
+    it('should ignore an active URL without touching history when configured', async () => {
+      let guardCalls = 0;
+      let resolverCalls = 0;
+      let componentLoads = 0;
+      const pushStateSpy = spyOn(window.history, 'pushState').and.callThrough();
+      router = createRouter({
+        routes: [{
+          path: 'same',
+          canActivate: [() => {
+            guardCalls++;
+            return true;
+          }],
+          resolve: {
+            value: () => {
+              resolverCalls++;
+              return 'resolved';
+            },
+          },
+          loadComponent: () => {
+            componentLoads++;
+            return Promise.resolve(createComponent('Same'));
+          },
+        }],
+        outlet,
+        onSameUrlNavigation: 'ignore',
+      });
+
+      await router.navigate('/same');
+      pushStateSpy.calls.reset();
+
+      const navigated = await router.navigate('/same');
+
+      expect(navigated).toBeFalse();
+      expect(guardCalls).toBe(1);
+      expect(resolverCalls).toBe(1);
+      expect(componentLoads).toBe(1);
+      expect(pushStateSpy).not.toHaveBeenCalled();
+    });
+
+    it('should reload an active URL by default', async () => {
+      let componentLoads = 0;
+      router = createRouter({
+        routes: [{
+          path: 'same',
+          loadComponent: () => {
+            componentLoads++;
+            return Promise.resolve(createComponent('Same'));
+          },
+        }],
+        outlet,
+      });
+
+      await router.navigate('/same');
+      const navigated = await router.navigate('/same');
+
+      expect(navigated).toBeTrue();
+      expect(componentLoads).toBe(2);
+    });
   });
 
   describe('route matching', () => {
+    it('should refresh a cached route pattern when its path changes', async () => {
+      const route = routeWithComponent('first', 'Route');
+      router = createRouter({ routes: [route], outlet });
+
+      await router.navigate('/first');
+      route.path = 'second';
+      await router.navigate('/second');
+
+      expect(router.state.current?.path).toBe('/second');
+      expect(outlet.textContent).toBe('Route');
+    });
+
     it('should match parameterized routes', async () => {
       const config: RouterConfig = {
         routes: [

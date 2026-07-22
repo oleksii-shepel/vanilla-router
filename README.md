@@ -40,9 +40,12 @@ Nested routes use the same `<router-outlet>` directive in their parent component
 
 ## Lazy NgModules
 
-The adapter does not read Angular Router's `RouterModule.forChild` registry. A lazy NgModule registers its own route definitions with `VanillaRouterModule.forChild`:
+A lazy module registers its child routes with `VanillaRouterModule.forChild`:
 
 ```ts
+import { NgModule } from '@angular/core';
+import { VanillaRouterModule } from 'vanilla-router';
+
 @NgModule({
   imports: [
     VanillaRouterModule.forChild([

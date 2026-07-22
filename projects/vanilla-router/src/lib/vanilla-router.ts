@@ -105,6 +105,8 @@ export interface RouterConfig {
   baseHref?: string;
   enableTracing?: boolean;
   maxRedirects?: number;
+  /** Skips programmatic navigation to the active URL when set to `'ignore'`. */
+  onSameUrlNavigation?: 'ignore';
   navigateExternal?: (url: URL) => void;
   render?: (outlet: HTMLElement, node: Node, route: ActivatedRoute) => void;
   renderNotFound?: (outlet: HTMLElement, url: URL) => void;
@@ -127,6 +129,12 @@ interface RouteMatch {
   readonly route: Route;
   readonly chain: Route[];
   readonly params: Record<string, string>;
+}
+
+interface RoutePattern {
+  readonly path: string;
+  readonly segments: readonly string[];
+  readonly parameterNames: readonly (string | null)[];
 }
 
 interface NavigationSuccess {
@@ -308,6 +316,7 @@ export function createRouter(config: RouterConfig): Router {
   const baseHref = normalizeBaseHref(config.baseHref ?? '/');
   const maxRedirects = config.maxRedirects ?? 10;
 
+  const routePatterns = new WeakMap<Route, RoutePattern>();
   const lazyChildren = new WeakMap<Route, Promise<Route[]>>();
 
   let currentState: ActiveRoute | null = null;
@@ -419,10 +428,11 @@ export function createRouter(config: RouterConfig): Router {
     if (requestState) settleRequest(requestState, false);
   }
 
-  function requestNavigation(
+  function createRequest(
     url: URL,
-    redirectCount = 0,
-    completion?: NavigationCompletion,
+    redirectCount: number,
+    completion: NavigationCompletion | undefined,
+    run: (request: NavigationRequest, signal: AbortSignal) => Promise<void>,
   ): Promise<boolean> {
     const pending = completion ? null : createCompletion();
     const request: NavigationRequest = {
@@ -438,30 +448,23 @@ export function createRouter(config: RouterConfig): Router {
 
     const controller = new AbortController();
     activeController = controller;
-    void runNavigation(request, controller.signal);
+    void run(request, controller.signal);
     return pending?.promise ?? Promise.resolve(false);
+  }
+
+  function requestNavigation(
+    url: URL,
+    redirectCount = 0,
+    completion?: NavigationCompletion,
+  ): Promise<boolean> {
+    return createRequest(url, redirectCount, completion, runNavigation);
   }
 
   function requestExternalNavigation(
     url: URL,
     completion?: NavigationCompletion,
   ): Promise<boolean> {
-    const pending = completion ? null : createCompletion();
-    const request: NavigationRequest = {
-      id: ++navigationId,
-      url,
-      redirectCount: 0,
-      completion: completion ?? pending!.completion,
-    };
-    if (!completion) cancelActiveNavigation();
-    latestRequestId = request.id;
-    requestState = request;
-    errorState = null;
-
-    const controller = new AbortController();
-    activeController = controller;
-    void runExternalNavigation(request, controller.signal);
-    return pending?.promise ?? Promise.resolve(false);
+    return createRequest(url, 0, completion, runExternalNavigation);
   }
 
   function setPhase(request: NavigationRequest, phase: NavigationPhase): void {
@@ -482,6 +485,20 @@ export function createRouter(config: RouterConfig): Router {
       lazyChildren.set(route, cached);
     }
     return cached;
+  }
+
+  function getRoutePattern(route: Route): RoutePattern {
+    const cached = routePatterns.get(route);
+    if (cached && cached.path === route.path) return cached;
+
+    const segments = splitPath(route.path);
+    const pattern: RoutePattern = {
+      path: route.path,
+      segments,
+      parameterNames: segments.map(segment => segment.startsWith(':') ? segment.slice(1) : null),
+    };
+    routePatterns.set(route, pattern);
+    return pattern;
   }
 
   function createRouteStates(
@@ -617,7 +634,7 @@ export function createRouter(config: RouterConfig): Router {
     segments: string[],
     segmentIndex = 0,
     parentParams: Record<string, string> = {},
-    parentChain: Route[] = []
+    chainStack: Route[] = []
   ): Promise<RouteMatch | null> {
     let fallback: Route | undefined;
 
@@ -627,12 +644,12 @@ export function createRouter(config: RouterConfig): Router {
         continue;
       }
 
-      const routeSegments = splitPath(route.path);
+      const pattern = getRoutePattern(route);
       const params = { ...parentParams };
       let matched = true;
 
-      for (let index = 0; index < routeSegments.length; index++) {
-        const expected = routeSegments[index];
+      for (let index = 0; index < pattern.segments.length; index++) {
+        const expected = pattern.segments[index];
         const actual = segments[segmentIndex + index];
 
         if (actual === undefined) {
@@ -640,8 +657,9 @@ export function createRouter(config: RouterConfig): Router {
           break;
         }
 
-        if (expected.startsWith(':')) {
-          params[expected.slice(1)] = decodeSegment(actual);
+        const parameterName = pattern.parameterNames[index];
+        if (parameterName) {
+          params[parameterName] = decodeSegment(actual);
           continue;
         }
 
@@ -653,22 +671,26 @@ export function createRouter(config: RouterConfig): Router {
 
       if (!matched) continue;
 
-      const nextIndex = segmentIndex + routeSegments.length;
-      const chain = [...parentChain, route];
-      const children = await getChildren(route);
+      const nextIndex = segmentIndex + pattern.segments.length;
+      chainStack.push(route);
+      try {
+        const children = await getChildren(route);
 
-      if (children.length > 0) {
-        const childMatch = await recognize(children, segments, nextIndex, params, chain);
-        if (childMatch) return childMatch;
-      }
+        if (children.length > 0) {
+          const childMatch = await recognize(children, segments, nextIndex, params, chainStack);
+          if (childMatch) return childMatch;
+        }
 
-      if (nextIndex === segments.length) {
-        return { route, chain, params };
+        if (nextIndex === segments.length) {
+          return { route, chain: [...chainStack], params };
+        }
+      } finally {
+        chainStack.pop();
       }
     }
 
     if (!fallback) return null;
-    return { route: fallback, chain: [...parentChain, fallback], params: { ...parentParams } };
+    return { route: fallback, chain: [...chainStack, fallback], params: { ...parentParams } };
   }
 
   async function performNavigation(request: NavigationRequest, signal: AbortSignal): Promise<NavigationResult> {
@@ -946,10 +968,6 @@ export function createRouter(config: RouterConfig): Router {
       return;
     }
 
-    const current = window.location.pathname + window.location.search + window.location.hash;
-    const next = url.pathname + url.search;
-    if (current === next && url.hash) return;
-
     event.preventDefault();
     navigate(url);
   }
@@ -964,6 +982,10 @@ export function createRouter(config: RouterConfig): Router {
 
     if (!isInsideBase(url.pathname)) {
       throw new Error(`URL "${url.pathname}" is outside router base "${baseHref}"`);
+    }
+
+    if (config.onSameUrlNavigation === 'ignore' && currentState?.url.href === url.href) {
+      return Promise.resolve(false);
     }
 
     const href = url.pathname + url.search + url.hash;
@@ -1080,4 +1102,4 @@ export function createRouter(config: RouterConfig): Router {
   };
 }
 
-export type StreamixRouter = ReturnType<typeof createRouter>;
+export type VanillaRouterInstance = ReturnType<typeof createRouter>;
