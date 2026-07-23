@@ -25,12 +25,11 @@ import {
 
 import {
   ModuleRegistry,
-  resolveHref,
   runWithInjector,
-  targetHref,
   unwrapDefault,
   watchRouterLocation,
 } from './adapter-utils';
+import { resolveRouterUrl, routerHref } from './router-url';
 import {
   OUTLET_ACTIVATE_EVENT,
   OUTLET_DEACTIVATE_EVENT,
@@ -52,13 +51,18 @@ import {
 export type MaybePromise<T> = T | PromiseLike<T>;
 export type Lazy<T> = () => MaybePromise<T | { default: T }>;
 
+export type RouteRedirect = {
+  readonly redirectTo: string | URL;
+  readonly replace?: boolean;
+};
+
 export type BeforeEnter = (
   context: NavigationContext,
-) => MaybePromise<boolean | string | URL>;
+) => MaybePromise<boolean | string | URL | RouteRedirect>;
 
 export type BeforeLeave = (
   context: DeactivationContext,
-) => MaybePromise<boolean>;
+) => MaybePromise<boolean | string | URL | RouteRedirect>;
 
 export type RouteLoader<T = unknown> = (
   context: NavigationContext,
@@ -193,7 +197,7 @@ function createAngularRenderer(appRef: ApplicationRef): RenderComponent {
             }
           } finally {
             ref.destroy();
-            host.remove(); // Clean up lingering host DOM node physically
+            host.remove();
           }
         },
       };
@@ -228,7 +232,17 @@ function adaptBeforeEnter(
   return handlers?.map(
     (handler) => async (context) => {
       const value = await execute(injector, handler, context);
-      return value instanceof URL ? value.href : value;
+      if (value instanceof URL) return value.href;
+      if (value && typeof value === 'object' && 'redirectTo' in value) {
+        return {
+          ...value,
+          redirectTo:
+            value.redirectTo instanceof URL
+              ? value.redirectTo.href
+              : value.redirectTo,
+        };
+      }
+      return value;
     },
   );
 }
@@ -238,7 +252,20 @@ function adaptBeforeLeave(
   injector: EnvironmentInjector,
 ): Route['canDeactivate'] {
   return handlers?.map(
-    (handler) => (context) => execute(injector, handler, context),
+    (handler) => async (context) => {
+      const value = await execute(injector, handler, context);
+      if (value instanceof URL) return value.href;
+      if (value && typeof value === 'object' && 'redirectTo' in value) {
+        return {
+          ...value,
+          redirectTo:
+            value.redirectTo instanceof URL
+              ? value.redirectTo.href
+              : value.redirectTo,
+        };
+      }
+      return value;
+    },
   );
 }
 
@@ -272,7 +299,13 @@ function adaptComponent(
   let loaded: Promise<Type<unknown>> | undefined;
 
   return async () => {
-    loaded ??= Promise.resolve(loadComponent()).then(unwrapDefault);
+    loaded ??= Promise.resolve(loadComponent())
+      .then(unwrapDefault)
+      .catch((error) => {
+        loaded = undefined;
+        throw error;
+      });
+
     return context.render(await loaded, context.injector);
   };
 }
@@ -286,7 +319,10 @@ function adaptChildren(
   let loaded: Promise<Route[]> | undefined;
 
   return () => {
-    loaded ??= loadChildren(loader, context);
+    loaded ??= loadChildren(loader, context).catch((error) => {
+      loaded = undefined;
+      throw error;
+    });
     return loaded;
   };
 }
@@ -334,6 +370,32 @@ function loadModuleRoutes(
   }
 }
 
+const EMPTY_ROUTER_STATE: RouterState = Object.freeze({
+  current: null,
+  pending: false,
+  phase: null,
+  error: null,
+  path: '',
+  params: Object.freeze({}),
+  query: Object.freeze({}),
+  data: Object.freeze({}),
+  routeConfig: null,
+});
+
+function snapshotRouterState(state: RouterState): RouterState {
+  return Object.freeze({
+    current: state.current,
+    pending: state.pending,
+    phase: state.phase,
+    error: state.error,
+    path: state.path,
+    params: state.params,
+    query: state.query,
+    data: state.data,
+    routeConfig: state.routeConfig,
+  });
+}
+
 @Injectable()
 export class StreamixRouter {
   private readonly appRef = inject(ApplicationRef);
@@ -343,7 +405,8 @@ export class StreamixRouter {
   private readonly appBaseHref =
     inject(APP_BASE_HREF, { optional: true }) ?? '/';
 
-  private engine = signal<Router | null>(null);
+  private readonly engineState = signal<Router | null>(null);
+  private readonly stateState = signal<RouterState>(EMPTY_ROUTER_STATE);
   private outlet: HTMLElement | null = null;
   private modules = new ModuleRegistry();
 
@@ -352,15 +415,15 @@ export class StreamixRouter {
   }
 
   get active(): boolean {
-    return this.engine() !== null;
+    return this.engineState() !== null;
   }
 
   get state(): RouterState {
-    return this.requireEngine().state;
+    return this.stateState();
   }
 
   get url(): string {
-    const current = this.engine()?.state.current;
+    const current = this.stateState().current;
     return current
       ? `${current.url.pathname}${current.url.search}${current.url.hash}`
       : '';
@@ -368,7 +431,11 @@ export class StreamixRouter {
 
   connect(outlet: HTMLElement): void {
     if (this.outlet === outlet) return;
-    if (this.outlet) return;
+    if (this.outlet) {
+      throw new Error(
+        'StreamixRouter is already connected to another root outlet.',
+      );
+    }
 
     const modules = new ModuleRegistry();
     const context: AdapterContext = {
@@ -384,6 +451,7 @@ export class StreamixRouter {
       enableTracing: this.configuration.enableTracing,
       maxRedirects: this.configuration.maxRedirects,
       onSameUrlNavigation: this.configuration.onSameUrlNavigation,
+      onStateChange: (state) => this.stateState.set(snapshotRouterState(state)),
       onOutletActivate: (target, component) => {
         dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
       },
@@ -403,7 +471,8 @@ export class StreamixRouter {
     this.modules.dispose();
     this.modules = modules;
     this.outlet = outlet;
-    this.engine.set(engine);
+    this.engineState.set(engine);
+    this.stateState.set(snapshotRouterState(engine.state));
   }
 
   disconnect(outlet: HTMLElement): void {
@@ -420,24 +489,26 @@ export class StreamixRouter {
   }
 
   href(target: string | URL): string {
-    const href = targetHref(target);
-    const engine = this.engine();
-
-    return engine ? engine.href(href) : resolveHref(href, this.baseHref);
+    return routerHref(
+      resolveRouterUrl(target, this.baseHref, window.location, 'href'),
+    );
   }
 
   dispose(): void {
-    const engine = this.engine();
+    const engine = this.engineState();
     const modules = this.modules;
 
-    this.engine.set(null);
+    this.engineState.set(null);
+    this.stateState.set(EMPTY_ROUTER_STATE);
     this.outlet = null;
     this.modules = new ModuleRegistry();
 
     try {
       engine?.dispose();
     } finally {
-      modules.dispose();
+      modules.dispose((error) =>
+        console.error('[StreamixRouter] Module cleanup failed', error),
+      );
     }
   }
 
@@ -446,7 +517,7 @@ export class StreamixRouter {
   }
 
   private requireEngine(): Router {
-    const engine = this.engine();
+    const engine = this.engineState();
     if (!engine) {
       throw new Error('StreamixRouter has no active outlet.');
     }
@@ -465,6 +536,7 @@ export class StreamixOutlet {
   private readonly router = inject(StreamixRouter);
   private readonly element = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
+  private connectedRoot = false;
 
   @Output() readonly activate = new EventEmitter<unknown>();
   @Output() readonly deactivate = new EventEmitter<unknown>();
@@ -477,12 +549,17 @@ export class StreamixOutlet {
 
     this.element.addEventListener(OUTLET_ACTIVATE_EVENT, onActivate);
     this.element.addEventListener(OUTLET_DEACTIVATE_EVENT, onDeactivate);
-    this.router.connect(this.element);
+    if (!this.router.active) {
+      this.router.connect(this.element);
+      this.connectedRoot = true;
+    }
 
     this.destroyRef.onDestroy(() => {
       this.element.removeEventListener(OUTLET_ACTIVATE_EVENT, onActivate);
       this.element.removeEventListener(OUTLET_DEACTIVATE_EVENT, onDeactivate);
-      this.router.disconnect(this.element);
+      if (this.connectedRoot) {
+        this.router.disconnect(this.element);
+      }
     });
   }
 }

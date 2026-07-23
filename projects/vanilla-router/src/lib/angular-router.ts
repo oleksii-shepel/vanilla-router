@@ -26,13 +26,11 @@ import {
   makeEnvironmentProviders,
   provideEnvironmentInitializer,
   runInInjectionContext,
+  signal,
 } from '@angular/core';
 
-import {
-  resolveHref,
-  unwrapDefault,
-  watchRouterLocation,
-} from './adapter-utils';
+import { unwrapDefault, watchRouterLocation } from './adapter-utils';
+import { resolveRouterUrl, routerHref } from './router-url';
 import {
   OUTLET_ACTIVATE_EVENT,
   OUTLET_DEACTIVATE_EVENT,
@@ -75,10 +73,37 @@ export interface VanillaRouterOptions {
   baseHref?: string;
   enableTracing?: boolean;
   maxRedirects?: number;
+  onSameUrlNavigation?: 'ignore';
 }
 
 interface RouterConfiguration extends VanillaRouterOptions {
   readonly routes: AngularRoutes;
+}
+
+const EMPTY_ROUTER_STATE: RouterState = Object.freeze({
+  current: null,
+  pending: false,
+  phase: null,
+  error: null,
+  path: '',
+  params: Object.freeze({}),
+  query: Object.freeze({}),
+  data: Object.freeze({}),
+  routeConfig: null,
+});
+
+function snapshotRouterState(state: RouterState): RouterState {
+  return Object.freeze({
+    current: state.current,
+    pending: state.pending,
+    phase: state.phase,
+    error: state.error,
+    path: state.path,
+    params: state.params,
+    query: state.query,
+    data: state.data,
+    routeConfig: state.routeConfig,
+  });
 }
 
 /** Inject this token from a routed component to read its matched URL, params, and data. */
@@ -124,13 +149,18 @@ export class VanillaRouter implements OnDestroy {
   private outlet: HTMLElement | null = null;
   private router: Router | null = null;
   private startRequested = false;
+  private readonly stateValue = signal<RouterState>(EMPTY_ROUTER_STATE);
+
+  get active(): boolean {
+    return this.router !== null;
+  }
 
   get state(): RouterState {
-    return this.requireRouter().state;
+    return this.stateValue();
   }
 
   get url(): string {
-    const route = this.router?.state.current;
+    const route = this.stateValue().current;
     return route ? route.url.pathname + route.url.search + route.url.hash : '';
   }
 
@@ -159,12 +189,21 @@ export class VanillaRouter implements OnDestroy {
 
   href(target: string | readonly unknown[]): string {
     const url = linkTarget(target);
-    return this.router?.href(url) ??
-      resolveHref(url, this.configuration.baseHref ?? this.baseHref);
+    return this.router?.href(url) ?? routerHref(
+      resolveRouterUrl(
+        url,
+        this.configuration.baseHref ?? this.baseHref,
+        window.location,
+        'href',
+      ),
+    );
   }
 
   registerOutlet(outlet: HTMLElement): void {
-    if (this.outlet && this.outlet !== outlet) return;
+    if (this.outlet === outlet) return;
+    if (this.outlet) {
+      throw new Error('VanillaRouter is already connected to another root outlet.');
+    }
     this.outlet = outlet;
 
     if (!this.router) {
@@ -174,8 +213,12 @@ export class VanillaRouter implements OnDestroy {
         baseHref: this.configuration.baseHref ?? this.baseHref,
         enableTracing: this.configuration.enableTracing,
         maxRedirects: this.configuration.maxRedirects,
+        onSameUrlNavigation: this.configuration.onSameUrlNavigation,
         onOutletActivate: (target, component) => {
           dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
+        },
+        onStateChange: state => {
+          this.stateValue.set(snapshotRouterState(state));
         },
       });
     }
@@ -188,12 +231,22 @@ export class VanillaRouter implements OnDestroy {
     this.router?.dispose();
     this.router = null;
     this.outlet = null;
+    this.stateValue.set(EMPTY_ROUTER_STATE);
   }
 
   ngOnDestroy(): void {
     this.router?.dispose();
     this.router = null;
-    for (const moduleRef of this.lazyModuleRefs) moduleRef.destroy();
+    this.outlet = null;
+    this.stateValue.set(EMPTY_ROUTER_STATE);
+
+    for (const moduleRef of this.lazyModuleRefs) {
+      try {
+        moduleRef.destroy();
+      } catch (error) {
+        console.error('[VanillaRouter] Lazy module cleanup failed', error);
+      }
+    }
     this.lazyModuleRefs.clear();
   }
 
@@ -212,6 +265,8 @@ export class VanillaRouter implements OnDestroy {
     const component = route.component;
     const loadComponent = route.loadComponent;
     const loadChildren = route.loadChildren;
+    let loadedComponent: Promise<Type<unknown>> | undefined;
+    let loadedChildren: Promise<Route[]> | undefined;
 
     return {
       path: route.path,
@@ -224,31 +279,49 @@ export class VanillaRouter implements OnDestroy {
       loadComponent: component
         ? () => this.angularComponent(component, environmentInjector)
         : loadComponent
-          ? async () => this.angularComponent(unwrapDefault(await loadComponent()), environmentInjector)
+          ? async () => {
+              loadedComponent ??= Promise.resolve(loadComponent())
+                .then(unwrapDefault)
+                .catch(error => {
+                  loadedComponent = undefined;
+                  throw error;
+                });
+              return this.angularComponent(await loadedComponent, environmentInjector);
+            }
           : undefined,
       loadChildren: loadChildren
-        ? async () => {
-          const loaded = unwrapDefault(await loadChildren());
-          if (isRouteArray(loaded)) return this.toVanillaRoutes(loaded, environmentInjector);
+        ? () => {
+            loadedChildren ??= (async () => {
+              const loaded = unwrapDefault(await loadChildren());
+              if (isRouteArray(loaded)) {
+                return this.toVanillaRoutes(loaded, environmentInjector);
+              }
 
-          const moduleRef = createNgModule(loaded, environmentInjector);
-          try {
-            const routeGroups = moduleRef.injector.get(VANILLA_ROUTER_ROUTES, []);
-            const childRoutes = routeGroups.flat();
-            if (childRoutes.length === 0) {
-              throw new Error('Lazy NgModule has no routes. Import VanillaRouterModule.forChild(routes).');
-            }
-            const adaptedRoutes = this.toVanillaRoutes(
-              childRoutes,
-              moduleRef.injector as EnvironmentInjector,
-            );
-            this.lazyModuleRefs.add(moduleRef);
-            return adaptedRoutes;
-          } catch (error) {
-            moduleRef.destroy();
-            throw error;
+              const moduleRef = createNgModule(loaded, environmentInjector);
+              try {
+                const routeGroups = moduleRef.injector.get(VANILLA_ROUTER_ROUTES, []);
+                const childRoutes = routeGroups.flat();
+                if (childRoutes.length === 0) {
+                  throw new Error(
+                    'Lazy NgModule has no routes. Import VanillaRouterModule.forChild(routes).',
+                  );
+                }
+                const adaptedRoutes = this.toVanillaRoutes(
+                  childRoutes,
+                  moduleRef.injector as EnvironmentInjector,
+                );
+                this.lazyModuleRefs.add(moduleRef);
+                return adaptedRoutes;
+              } catch (error) {
+                moduleRef.destroy();
+                throw error;
+              }
+            })().catch(error => {
+              loadedChildren = undefined;
+              throw error;
+            });
+            return loadedChildren;
           }
-        }
         : undefined,
     };
   }
@@ -294,9 +367,27 @@ export class VanillaRouter implements OnDestroy {
         ],
         parent: environmentInjector,
       });
-      const componentRef = createComponent(component, { environmentInjector, elementInjector, hostElement });
-      this.applicationRef.attachView(componentRef.hostView);
-      componentRef.changeDetectorRef.detectChanges();
+      const componentRef = createComponent(component, {
+        environmentInjector,
+        elementInjector,
+        hostElement,
+      });
+      let attached = false;
+
+      try {
+        this.applicationRef.attachView(componentRef.hostView);
+        attached = true;
+        componentRef.changeDetectorRef.detectChanges();
+      } catch (error) {
+        if (attached) {
+          try {
+            this.applicationRef.detachView(componentRef.hostView);
+          } catch {}
+        }
+        componentRef.destroy();
+        hostElement.remove();
+        throw error;
+      }
 
       return {
         node: hostElement,
@@ -315,8 +406,12 @@ export class VanillaRouter implements OnDestroy {
         componentRef.instance,
       );
     }
-    this.applicationRef.detachView(componentRef.hostView);
-    componentRef.destroy();
+    try {
+      this.applicationRef.detachView(componentRef.hostView);
+    } finally {
+      componentRef.destroy();
+      hostElement.remove();
+    }
   }
 }
 
@@ -325,17 +420,25 @@ export class VanillaRouter implements OnDestroy {
 export class VanillaRouterOutlet implements OnDestroy {
   private readonly router = inject(VanillaRouter);
   private readonly element = inject(ElementRef<HTMLElement>);
+  private connectedRoot = false;
 
   @Output() readonly activate = new EventEmitter<unknown>();
   @Output() readonly deactivate = new EventEmitter<unknown>();
 
   constructor() {
-    this.element.nativeElement.setAttribute('data-router-outlet', '');
-    this.router.registerOutlet(this.element.nativeElement);
+    const outlet = this.element.nativeElement;
+    outlet.setAttribute('data-router-outlet', '');
+
+    if (!this.router.active) {
+      this.router.registerOutlet(outlet);
+      this.connectedRoot = true;
+    }
   }
 
   ngOnDestroy(): void {
-    this.router.unregisterOutlet(this.element.nativeElement);
+    if (this.connectedRoot) {
+      this.router.unregisterOutlet(this.element.nativeElement);
+    }
   }
 
   @HostListener(OUTLET_ACTIVATE_EVENT, ['$event'])
@@ -384,7 +487,9 @@ export class VanillaRouterLink {
     }
 
     event.preventDefault();
-    void this.router.navigate(this.target).catch(() => undefined);
+    void this.router.navigate(this.target).catch(error => {
+      queueMicrotask(() => { throw error; });
+    });
     return false;
   }
 

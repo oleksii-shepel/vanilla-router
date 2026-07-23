@@ -1,4 +1,12 @@
 import { dispatchRouterLocationChange } from './router-events';
+import {
+  isPathInsideBase,
+  normalizeBaseHref,
+  normalizePath,
+  resolveRouterUrl,
+  routerHref,
+  stripBaseHref,
+} from './router-url';
 
 type MaybePromise<T> = T | PromiseLike<T>;
 
@@ -114,6 +122,7 @@ export interface RouterConfig {
   render?: (outlet: HTMLElement, node: Node, route: ActivatedRoute) => void;
   renderNotFound?: (outlet: HTMLElement, url: URL) => void;
   renderError?: (outlet: HTMLElement, error: unknown) => void;
+  onStateChange?: (state: RouterState) => void;
 }
 
 interface NavigationRequest {
@@ -192,16 +201,6 @@ interface ActiveRender {
 const EMPTY_PARAMS: RouteParams = Object.freeze({});
 const EMPTY_QUERY: QueryParams = Object.freeze({});
 const EMPTY_DATA: RouteData = Object.freeze({});
-
-function normalizePath(path: string): string {
-  const normalized = `/${path}`.replace(/\/+/g, '/');
-  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
-}
-
-function normalizeBaseHref(path: string): string {
-  if (!path || path === '/') return '/';
-  return normalizePath(path);
-}
 
 function splitPath(path: string): string[] {
   return normalizePath(path).split('/').filter(Boolean);
@@ -360,45 +359,11 @@ export function createRouter(config: RouterConfig): Router {
   }
 
   function isInsideBase(pathname: string): boolean {
-    return baseHref === '/' || pathname === baseHref || pathname.startsWith(`${baseHref}/`);
-  }
-
-  function stripBaseHref(pathname: string): string {
-    if (baseHref === '/') return normalizePath(pathname);
-    if (!isInsideBase(pathname)) return normalizePath(pathname);
-    return normalizePath(pathname.slice(baseHref.length));
-  }
-
-  function applyBaseHref(pathname: string): string {
-    const normalized = normalizePath(pathname);
-    if (baseHref === '/') return normalized;
-    if (isInsideBase(normalized)) return normalized;
-    if (normalized === '/') return baseHref;
-    return normalizePath(`${baseHref}/${normalized.slice(1)}`);
-  }
-
-  function relativeBaseUrl(): string {
-    if (baseHref === '/' || isInsideBase(window.location.pathname)) {
-      return window.location.href;
-    }
-    return `${window.location.origin}${baseHref}/`;
+    return isPathInsideBase(pathname, baseHref);
   }
 
   function resolveAppUrl(target: string | URL, mode: 'navigate' | 'href'): URL {
-    if (target instanceof URL) return target;
-    const urlString = target.toString();
-    if (/^https?:\/\//i.test(urlString)) return new URL(urlString);
-    if (urlString.startsWith('?') || urlString.startsWith('#')) return new URL(urlString, window.location.href);
-
-    if (urlString.startsWith('/')) {
-      const url = new URL(urlString, window.location.origin);
-      if (mode === 'href') {
-        url.pathname = applyBaseHref(url.pathname);
-      }
-      return url;
-    }
-
-    return new URL(urlString, relativeBaseUrl());
+    return resolveRouterUrl(target, baseHref, window.location, mode);
   }
 
   function activeHref(): string | null {
@@ -455,6 +420,7 @@ export function createRouter(config: RouterConfig): Router {
     latestRequestId = request.id;
     requestState = request;
     errorState = null;
+    notifyStateChange();
 
     const controller = new AbortController();
     activeController = controller;
@@ -477,9 +443,14 @@ export function createRouter(config: RouterConfig): Router {
     return createRequest(url, 0, completion, runExternalNavigation);
   }
 
+  function notifyStateChange(): void {
+    config.onStateChange?.(publicState);
+  }
+
   function setPhase(request: NavigationRequest, phase: NavigationPhase): void {
     if (request.id !== latestRequestId) return;
     phaseState = phase;
+    notifyStateChange();
   }
 
   async function getChildren(route: Route): Promise<Route[]> {
@@ -715,7 +686,7 @@ export function createRouter(config: RouterConfig): Router {
       throw new Error(`URL "${request.url.pathname}" is outside router base "${baseHref}"`);
     }
 
-    const path = stripBaseHref(request.url.pathname);
+    const path = stripBaseHref(request.url.pathname, baseHref);
     const match = await recognize(config.routes, splitPath(path));
     throwIfAborted(signal);
 
@@ -820,6 +791,7 @@ export function createRouter(config: RouterConfig): Router {
           phaseState = null;
           errorState = null;
           settleRequest(request, true);
+          notifyStateChange();
           navigateExternal(url);
           return;
         }
@@ -840,6 +812,7 @@ export function createRouter(config: RouterConfig): Router {
       phaseState = null;
       errorState = null;
       settleRequest(request, true);
+      notifyStateChange();
       navigateExternal(request.url);
     } catch (error) {
       if (signal.aborted || isAbortError(error)) return;
@@ -896,6 +869,7 @@ export function createRouter(config: RouterConfig): Router {
         window.dispatchEvent(new CustomEvent('routechange', { detail: result.route }));
         trace('Navigation completed', result.route.path);
         settleRequest(result.request, true);
+        notifyStateChange();
         return;
       }
       case 'redirect': {
@@ -927,6 +901,7 @@ export function createRouter(config: RouterConfig): Router {
         errorState = null;
         trace('Navigation blocked');
         settleRequest(result.request, false);
+        notifyStateChange();
         return;
       }
       case 'not-found': {
@@ -939,6 +914,7 @@ export function createRouter(config: RouterConfig): Router {
         errorState = null;
         trace('Route not found', result.request.url.pathname);
         settleRequest(result.request, false);
+        notifyStateChange();
         return;
       }
       case 'error': {
@@ -952,6 +928,7 @@ export function createRouter(config: RouterConfig): Router {
         errorState = result.error;
         trace('Navigation failed', result.error);
         settleRequest(result.request, false);
+        notifyStateChange();
         return;
       }
     }
@@ -1047,11 +1024,12 @@ export function createRouter(config: RouterConfig): Router {
     phaseState = null;
     errorState = null;
     currentState = null;
+    notifyStateChange();
   }
 
   function href(target: string): string {
     const url = resolveAppUrl(target, 'href');
-    return url.pathname + url.search + url.hash;
+    return routerHref(url);
   }
 
   function createLink(to: string, text: string, className = ''): HTMLAnchorElement {
