@@ -3,7 +3,7 @@
 `vanilla-router` provides three router surfaces built on the same navigation engine:
 
 - `createRouter(...)`: framework-agnostic DOM router
-- `VanillaRouter`: Angular adapter with Angular-style route definitions, `<router-outlet>`, and `[routerLink]`
+- `AngularRouter`: Angular adapter with Angular-style route definitions, `<router-outlet>`, and `[routerLink]`
 - `StreamixRouter`: Angular adapter with typed path/query helpers and Streamix-specific route hooks
 
 All three share the same core behavior for matching, guards, resolvers, history integration, scroll restoration, view transitions, and preloading.
@@ -193,7 +193,7 @@ Available strategies:
 
 Routes can opt out with `preload: false`, and you can manually trigger preloading with `router.preload()`.
 
-## 2. Angular Adapter: `VanillaRouter`
+## 2. Angular Adapter: `AngularRouter`
 
 Use `provideVanillaRouter(routes, options)` when you want Angular-mounted components with Angular-style route definitions.
 
@@ -247,7 +247,7 @@ Template:
 
 ### Angular Router API
 
-Inject `VanillaRouter` to access:
+Inject `AngularRouter` to access:
 
 - `start()`
 - `navigateByUrl(url, options?)`

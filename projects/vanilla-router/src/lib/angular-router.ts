@@ -151,7 +151,7 @@ function linkTarget(value: string | readonly unknown[] | null | undefined): stri
  * navigation semantics while mounting route components through Angular.
  */
 @Injectable()
-export class VanillaRouter implements OnDestroy {
+export class AngularRouter implements OnDestroy {
   private readonly applicationRef = inject(ApplicationRef);
   private readonly environmentInjector = inject(EnvironmentInjector);
   private readonly baseHref = inject(APP_BASE_HREF, { optional: true }) ?? '/';
@@ -453,7 +453,7 @@ export class VanillaRouter implements OnDestroy {
 /** A drop-in `<router-outlet>` element for templates that import this directive. */
 @Directive({ selector: 'router-outlet', standalone: true })
 export class VanillaRouterOutlet implements OnDestroy {
-  private readonly router = inject(VanillaRouter);
+  private readonly router = inject(AngularRouter);
   private readonly element = inject(ElementRef<HTMLElement>);
   private connectedRoot = false;
 
@@ -492,7 +492,7 @@ export class VanillaRouterOutlet implements OnDestroy {
 export class VanillaRouterLink {
   private readonly changeDetectorRef = inject(ChangeDetectorRef);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly router = inject(VanillaRouter);
+  private readonly router = inject(AngularRouter);
   private target: string | readonly unknown[] = '';
   @HostBinding('attr.href') href = '';
 
@@ -554,8 +554,8 @@ export function provideVanillaRouter(
   options: VanillaRouterOptions = {},
 ): EnvironmentProviders {
   return makeEnvironmentProviders([
-    VanillaRouter,
+    AngularRouter,
     { provide: VANILLA_ROUTER_CONFIGURATION, useValue: { routes, ...options } },
-    provideEnvironmentInitializer(() => inject(VanillaRouter).start()),
+    provideEnvironmentInitializer(() => inject(AngularRouter).start()),
   ]);
 }

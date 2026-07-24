@@ -10,7 +10,7 @@ import { TestBed } from '@angular/core/testing';
 
 import {
   VANILLA_ACTIVATED_ROUTE,
-  VanillaRouter,
+  AngularRouter,
   VanillaRouterLink,
   VanillaRouterOutlet,
   provideVanillaRouter,
@@ -159,14 +159,14 @@ idescribe('Angular router adapters', () => {
     }).createComponent(AngularRouterHost);
     fixture.detectChanges();
 
-    const router = TestBed.inject(VanillaRouter);
+    const router = TestBed.inject(AngularRouter);
     await router.navigateByUrl('/page');
 
     expect(fixture.nativeElement.textContent).toContain('Angular page: /page');
     expect(router.state.current?.config.path).toBe('page');
   });
 
-  it('parses paramsSchema values for VanillaRouter components', async () => {
+  it('parses paramsSchema values for AngularRouter components', async () => {
     const routes: AngularRoutes = [
       {
         path: 'projects/:projectId',
@@ -185,7 +185,7 @@ idescribe('Angular router adapters', () => {
     }).createComponent(AngularRouterHost);
     fixture.detectChanges();
 
-    const router = TestBed.inject(VanillaRouter);
+    const router = TestBed.inject(AngularRouter);
     await router.navigateByUrl('/projects/42');
     fixture.detectChanges();
 
@@ -240,7 +240,6 @@ idescribe('Angular router adapters', () => {
     expect(fixture.nativeElement.textContent).toContain('Streamix params: 42');
     expect(router.state.current?.data['__params']).toEqual({ projectId: 42 });
   });
-
   it('refreshes VanillaRouterLink href when navigation changes the relative base URL', async () => {
     const routes: AngularRoutes = [
       { path: 'users/:id', component: AngularRoutePage },
@@ -252,7 +251,7 @@ idescribe('Angular router adapters', () => {
     }).createComponent(AngularRelativeLinkHost);
     fixture.detectChanges();
 
-    const router = TestBed.inject(VanillaRouter);
+    const router = TestBed.inject(AngularRouter);
     const link = fixture.nativeElement.querySelector('a') as HTMLAnchorElement;
 
     await router.navigateByUrl('/users/123');
@@ -304,7 +303,7 @@ idescribe('Angular router adapters', () => {
     }).createComponent(AngularRouterHost);
     fixture.detectChanges();
 
-    const router = TestBed.inject(VanillaRouter);
+    const router = TestBed.inject(AngularRouter);
     await router.navigateByUrl('/parent/child');
     expect(AngularParentPage.activated.length).toBe(1);
     expect(AngularParentPage.activated[0]).toEqual(jasmine.any(AngularChildPage));
