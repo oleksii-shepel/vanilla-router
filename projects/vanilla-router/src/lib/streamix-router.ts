@@ -29,12 +29,20 @@ import {
   unwrapDefault,
   watchRouterLocation,
 } from './adapter-utils';
+import { parseSearchRecord, type SearchSchema } from './search-schema';
 import { resolveRouterUrl, routerHref } from './router-url';
 import {
   OUTLET_ACTIVATE_EVENT,
   OUTLET_DEACTIVATE_EVENT,
   dispatchOutletLifecycleEvent,
 } from './router-events';
+import {
+  createTypedRouter,
+  type TypedHref,
+  type TypedNavigate,
+  type TypedNavigateOptions,
+  type TypedHrefOptions,
+} from './typed-routes';
 import {
   type ActivatedRoute,
   type DeactivationContext,
@@ -78,6 +86,7 @@ export interface StreamixRoute {
   readonly children?: StreamixRoutes;
   readonly loadChildren?: Lazy<StreamixRoutes | Type<unknown>>;
   readonly data?: Readonly<Record<string, unknown>>;
+  readonly searchSchema?: Record<string, SearchSchema<unknown>>;
   readonly beforeEnter?: readonly BeforeEnter[];
   readonly beforeLeave?: readonly BeforeLeave[];
   readonly load?: RouteLoaders;
@@ -218,7 +227,7 @@ function adaptRoute(route: StreamixRoute, context: AdapterContext): Route {
     data: route.data,
     canActivate: adaptBeforeEnter(route.beforeEnter, context.injector),
     canDeactivate: adaptBeforeLeave(route.beforeLeave, context.injector),
-    resolve: adaptLoaders(route.load, context.injector),
+    resolve: adaptLoaders(route, context.injector),
     children: route.children ? adaptRoutes(route.children, context) : undefined,
     loadComponent: adaptComponent(route, context),
     loadChildren: adaptChildren(route.loadChildren, context),
@@ -269,14 +278,28 @@ function adaptBeforeLeave(
   );
 }
 
+function createSearchResolver(
+  schema: Record<string, SearchSchema<unknown>>,
+): RouteLoader {
+  return (context: NavigationContext) => parseSearchRecord(schema, context.url);
+}
+
 function adaptLoaders(
-  loaders: RouteLoaders | undefined,
+  route: Pick<StreamixRoute, 'load' | 'searchSchema'>,
   injector: EnvironmentInjector,
 ): Route['resolve'] {
-  if (!loaders) return undefined;
+  const loaders = route.load;
+  const searchSchema = route.searchSchema;
+
+  if (!loaders && !searchSchema) return undefined;
+
+  const mergedLoaders = {
+    ...loaders,
+    ...(searchSchema ? { __search: createSearchResolver(searchSchema) } : {}),
+  };
 
   return Object.fromEntries(
-    Object.entries(loaders).map(([key, loader]) => [
+    Object.entries(mergedLoaders).map(([key, loader]) => [
       key,
       (context: NavigationContext) => execute(injector, loader, context),
     ]),
@@ -397,7 +420,7 @@ function snapshotRouterState(state: RouterState): RouterState {
 }
 
 @Injectable()
-export class StreamixRouter {
+export class StreamixRouter<TRoutes extends StreamixRoutes = StreamixRoutes> {
   private readonly appRef = inject(ApplicationRef);
   private readonly injector = inject(EnvironmentInjector);
   private readonly destroyRef = inject(DestroyRef);
@@ -407,6 +430,24 @@ export class StreamixRouter {
 
   private readonly engineState = signal<Router | null>(null);
   private readonly stateState = signal<RouterState>(EMPTY_ROUTER_STATE);
+  private typedRouter:
+    | {
+        navigate: (
+          path: string,
+          paramsOrOptions?:
+            | Record<string, string>
+            | TypedNavigateOptions<Record<string, unknown>>,
+          options?: TypedNavigateOptions<Record<string, unknown>>,
+        ) => Promise<boolean>;
+        href: (
+          path: string,
+          paramsOrOptions?:
+            | Record<string, string>
+            | TypedHrefOptions<Record<string, unknown>>,
+          options?: TypedHrefOptions<Record<string, unknown>>,
+        ) => string;
+      }
+    | null = null;
   private outlet: HTMLElement | null = null;
   private modules = new ModuleRegistry();
 
@@ -427,6 +468,35 @@ export class StreamixRouter {
     return current
       ? `${current.url.pathname}${current.url.search}${current.url.hash}`
       : '';
+  }
+
+  get typed(): { navigate: TypedNavigate<TRoutes>; href: TypedHref<TRoutes> } {
+    return this.runtimeTyped as {
+      navigate: TypedNavigate<TRoutes>;
+      href: TypedHref<TRoutes>;
+    };
+  }
+
+  get typedNavigate(): TypedNavigate<TRoutes> {
+    return this.typed.navigate;
+  }
+
+  get typedHref(): TypedHref<TRoutes> {
+    return this.typed.href;
+  }
+
+  get rawNavigate(): (
+    target: string | URL,
+    options?: NavigationOptions,
+  ) => Promise<boolean> {
+    return (target, options) => this.requireEngine().navigate(target, options);
+  }
+
+  get rawHref(): (target: string | URL) => string {
+    return (target) =>
+      routerHref(
+        resolveRouterUrl(target, this.baseHref, window.location, 'href'),
+      );
   }
 
   connect(outlet: HTMLElement): void {
@@ -516,6 +586,23 @@ export class StreamixRouter {
     return this.configuration.baseHref ?? this.appBaseHref;
   }
 
+  private get runtimeTyped() {
+    if (this.typedRouter) {
+      return this.typedRouter;
+    }
+
+    this.typedRouter = createTypedRouter(
+      this.configuration.routes as TRoutes,
+      (target, options) => this.requireEngine().navigate(target, options),
+      (target) =>
+        routerHref(
+          resolveRouterUrl(target, this.baseHref, window.location, 'href'),
+        ),
+    ) as NonNullable<typeof this.typedRouter>;
+
+    return this.typedRouter;
+  }
+
   private requireEngine(): Router {
     const engine = this.engineState();
     if (!engine) {
@@ -600,12 +687,12 @@ export class StreamixLink {
     event.preventDefault();
 
     void this.router
-      .navigate(this.target)
+      .rawNavigate(this.target)
       .catch(reportNavigationError);
   }
 
   private refreshHref(): void {
-    this.href = this.router.href(this.target);
+    this.href = this.router.rawHref(this.target);
     this.changeDetectorRef.markForCheck();
   }
 }
