@@ -1,10 +1,22 @@
-export type SearchSchema<T = unknown> =
+type ScalarSchema =
   | StringSchema
   | NumberSchema
   | BooleanSchema
+  | DateSchema;
+
+type AnySchema =
+  | ScalarSchema
   | ArraySchema
-  | DateSchema
+  | OptionalSchema<AnySchema>;
+
+export type SearchSchema<T = unknown> =
+  | ScalarSchema
+  | ArraySchema
   | OptionalSchema<SearchSchema<unknown>>;
+
+export type ParamSchema<T = unknown> =
+  | ScalarSchema
+  | OptionalSchema<ParamSchema<unknown>>;
 
 interface StringSchema {
   readonly _type: 'string';
@@ -33,7 +45,7 @@ interface DateSchema {
   readonly default?: Date;
 }
 
-interface OptionalSchema<T extends SearchSchema<unknown>> {
+interface OptionalSchema<T extends AnySchema> {
   readonly _type: 'optional';
   readonly inner: T;
 }
@@ -68,15 +80,15 @@ export const s = {
     default: defaultValue,
   }),
 
-  optional: <T extends SearchSchema<unknown>>(inner: T): OptionalSchema<T> => ({
+  optional: <T extends AnySchema>(inner: T): OptionalSchema<T> => ({
     _type: 'optional',
     inner,
   }),
 } as const;
 
-type SearchValue<TSchema extends SearchSchema<unknown>> =
+type SchemaValue<TSchema extends SearchSchema<unknown> | ParamSchema<unknown>> =
   TSchema extends OptionalSchema<infer TInner>
-    ? SearchValue<TInner>
+    ? SchemaValue<TInner>
     : TSchema extends StringSchema
       ? string
       : TSchema extends NumberSchema
@@ -92,15 +104,25 @@ type SearchValue<TSchema extends SearchSchema<unknown>> =
 export type InferSearchType<T extends Record<string, SearchSchema<unknown>>> = {
   [K in keyof T as T[K] extends OptionalSchema<SearchSchema<unknown>>
     ? never
-    : K]: SearchValue<T[K]>;
+    : K]: SchemaValue<T[K]>;
 } & {
   [K in keyof T as T[K] extends OptionalSchema<SearchSchema<unknown>>
     ? K
-    : never]?: SearchValue<T[K]>;
+    : never]?: SchemaValue<T[K]>;
+};
+
+export type InferParamType<T extends Record<string, ParamSchema<unknown>>> = {
+  [K in keyof T as T[K] extends OptionalSchema<ParamSchema<unknown>>
+    ? never
+    : K]: SchemaValue<T[K]>;
+} & {
+  [K in keyof T as T[K] extends OptionalSchema<ParamSchema<unknown>>
+    ? K
+    : never]?: SchemaValue<T[K]>;
 };
 
 function parseValue(
-  spec: SearchSchema<unknown>,
+  spec: SearchSchema<unknown> | ParamSchema<unknown>,
   raw: string | undefined,
 ): unknown {
   if (raw === undefined) {
@@ -157,6 +179,23 @@ function getDefault(spec: SearchSchema<unknown>): unknown {
   }
 }
 
+function getParamDefault(spec: ParamSchema<unknown>): unknown {
+  switch (spec._type) {
+    case 'string':
+      return spec.default ?? '';
+    case 'number':
+      return spec.default ?? 0;
+    case 'boolean':
+      return spec.default ?? false;
+    case 'date':
+      return spec.default ?? new Date();
+    case 'optional':
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
 function parseSearchInternal(
   schema: Record<string, SearchSchema<unknown>>,
   url: URL,
@@ -200,6 +239,46 @@ export function parseSearchRecord(
   return parseSearchInternal(schema, url);
 }
 
+export function parseParams<T extends Record<string, ParamSchema<unknown>>>(
+  schema: T,
+  params: Record<string, string>,
+): InferParamType<T> {
+  const result: Record<string, unknown> = {};
+
+  for (const [key, spec] of Object.entries(schema)) {
+    const raw = params[key];
+
+    if (spec._type === 'optional' && raw === undefined) {
+      continue;
+    }
+
+    const parsed = parseValue(spec, raw);
+    result[key] = parsed !== undefined ? parsed : getParamDefault(spec);
+  }
+
+  return Object.freeze(result) as InferParamType<T>;
+}
+
+export function parseParamsRecord(
+  schema: Record<string, ParamSchema<unknown>>,
+  params: Record<string, string>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+
+  for (const [key, spec] of Object.entries(schema)) {
+    const raw = params[key];
+
+    if (spec._type === 'optional' && raw === undefined) {
+      continue;
+    }
+
+    const parsed = parseValue(spec, raw);
+    result[key] = parsed !== undefined ? parsed : getParamDefault(spec);
+  }
+
+  return Object.freeze(result);
+}
+
 export function serializeSearch<T extends Record<string, SearchSchema<unknown>>>(
   schema: T,
   values: Partial<InferSearchType<T>>,
@@ -235,4 +314,46 @@ export function serializeSearch<T extends Record<string, SearchSchema<unknown>>>
 
   const search = params.toString();
   return search ? `?${search}` : '';
+}
+
+function serializeValue(
+  spec: SearchSchema<unknown> | ParamSchema<unknown>,
+  value: unknown,
+): string {
+  if (spec._type === 'optional') {
+    return serializeValue(spec.inner, value);
+  }
+
+  if (spec._type === 'date' && value instanceof Date) {
+    return value.toISOString();
+  }
+
+  if (spec._type === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+
+  return String(value);
+}
+
+export function serializeParams<T extends Record<string, ParamSchema<unknown>>>(
+  schema: T,
+  values: InferParamType<T>,
+): Record<string, string> {
+  const params: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) {
+      continue;
+    }
+
+    const spec = schema[key];
+    if (!spec) {
+      params[key] = String(value);
+      continue;
+    }
+
+    params[key] = serializeValue(spec, value);
+  }
+
+  return params;
 }

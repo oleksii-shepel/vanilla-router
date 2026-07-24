@@ -29,7 +29,12 @@ import {
   unwrapDefault,
   watchRouterLocation,
 } from './adapter-utils';
-import { parseSearchRecord, type SearchSchema } from './search-schema';
+import {
+  parseParamsRecord,
+  parseSearchRecord,
+  type ParamSchema,
+  type SearchSchema,
+} from './search-schema';
 import { resolveRouterUrl, routerHref } from './router-url';
 import {
   OUTLET_ACTIVATE_EVENT,
@@ -44,7 +49,9 @@ import {
   type TypedHrefOptions,
 } from './typed-routes';
 import {
+  type PreloadingStrategy,
   type ScrollRestorationMode,
+  type ViewTransitionsOption,
   type ActivatedRoute,
   type DeactivationContext,
   type NavigationContext,
@@ -87,6 +94,9 @@ export interface StreamixRoute {
   readonly children?: StreamixRoutes;
   readonly loadChildren?: Lazy<StreamixRoutes | Type<unknown>>;
   readonly data?: Readonly<Record<string, unknown>>;
+  readonly preload?: boolean;
+  readonly viewTransition?: boolean;
+  readonly paramsSchema?: Record<string, ParamSchema<unknown>>;
   readonly searchSchema?: Record<string, SearchSchema<unknown>>;
   readonly beforeEnter?: readonly BeforeEnter[];
   readonly beforeLeave?: readonly BeforeLeave[];
@@ -101,6 +111,8 @@ export interface StreamixRouterOptions {
   readonly maxRedirects?: number;
   readonly onSameUrlNavigation?: 'ignore';
   readonly scrollRestoration?: ScrollRestorationMode;
+  readonly preloading?: PreloadingStrategy;
+  readonly viewTransitions?: ViewTransitionsOption;
 }
 
 export const STREAMIX_ROUTE =
@@ -227,6 +239,8 @@ function adaptRoute(route: StreamixRoute, context: AdapterContext): Route {
     path: route.path,
     redirectTo: route.redirectTo,
     data: route.data,
+    preload: route.preload,
+    viewTransition: route.viewTransition,
     canActivate: adaptBeforeEnter(route.beforeEnter, context.injector),
     canDeactivate: adaptBeforeLeave(route.beforeLeave, context.injector),
     resolve: adaptLoaders(route, context.injector),
@@ -286,17 +300,25 @@ function createSearchResolver(
   return (context: NavigationContext) => parseSearchRecord(schema, context.url);
 }
 
+function createParamsResolver(
+  schema: Record<string, ParamSchema<unknown>>,
+): RouteLoader {
+  return (context: NavigationContext) => parseParamsRecord(schema, context.params);
+}
+
 function adaptLoaders(
-  route: Pick<StreamixRoute, 'load' | 'searchSchema'>,
+  route: Pick<StreamixRoute, 'load' | 'paramsSchema' | 'searchSchema'>,
   injector: EnvironmentInjector,
 ): Route['resolve'] {
   const loaders = route.load;
+  const paramsSchema = route.paramsSchema;
   const searchSchema = route.searchSchema;
 
-  if (!loaders && !searchSchema) return undefined;
+  if (!loaders && !paramsSchema && !searchSchema) return undefined;
 
   const mergedLoaders = {
     ...loaders,
+    ...(paramsSchema ? { __params: createParamsResolver(paramsSchema) } : {}),
     ...(searchSchema ? { __search: createSearchResolver(searchSchema) } : {}),
   };
 
@@ -404,6 +426,7 @@ const EMPTY_ROUTER_STATE: RouterState = Object.freeze({
   params: Object.freeze({}),
   query: Object.freeze({}),
   data: Object.freeze({}),
+  historyState: null,
   routeConfig: null,
 });
 
@@ -417,6 +440,7 @@ function snapshotRouterState(state: RouterState): RouterState {
     params: state.params,
     query: state.query,
     data: state.data,
+    historyState: state.historyState,
     routeConfig: state.routeConfig,
   });
 }
@@ -524,6 +548,8 @@ export class StreamixRouter<TRoutes extends StreamixRoutes = StreamixRoutes> {
       maxRedirects: this.configuration.maxRedirects,
       onSameUrlNavigation: this.configuration.onSameUrlNavigation,
       scrollRestoration: this.configuration.scrollRestoration,
+      preloading: this.configuration.preloading,
+      viewTransitions: this.configuration.viewTransitions,
       onStateChange: (state) => this.stateState.set(snapshotRouterState(state)),
       onOutletActivate: (target, component) => {
         dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
@@ -559,6 +585,14 @@ export class StreamixRouter<TRoutes extends StreamixRoutes = StreamixRoutes> {
     options?: NavigationOptions,
   ): Promise<boolean> {
     return this.requireEngine().navigate(target, options);
+  }
+
+  updateHistoryState(state: unknown): void {
+    this.requireEngine().updateHistoryState(state);
+  }
+
+  preload(): Promise<void> {
+    return this.requireEngine().preload();
   }
 
   href(target: string | URL): string {

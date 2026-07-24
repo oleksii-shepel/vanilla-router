@@ -36,6 +36,11 @@ class AngularRoutePage {
   readonly route = inject(VANILLA_ACTIVATED_ROUTE);
 }
 
+@Component({ standalone: true, template: 'Angular params: {{ route.data.__params?.projectId }}' })
+class AngularParamsPage {
+  readonly route = inject(VANILLA_ACTIVATED_ROUTE);
+}
+
 @Component({
   standalone: true,
   imports: [VanillaRouterOutlet],
@@ -84,6 +89,11 @@ class AngularOtherPage {}
 
 @Component({ standalone: true, template: 'Streamix page: {{ route.path }}' })
 class StreamixRoutePage {
+  readonly route = inject(STREAMIX_ROUTE);
+}
+
+@Component({ standalone: true, template: 'Streamix params: {{ route.data.__params?.projectId }}' })
+class StreamixParamsPage {
   readonly route = inject(STREAMIX_ROUTE);
 }
 
@@ -156,6 +166,33 @@ idescribe('Angular router adapters', () => {
     expect(router.state.current?.config.path).toBe('page');
   });
 
+  it('parses paramsSchema values for VanillaRouter components', async () => {
+    const routes: AngularRoutes = [
+      {
+        path: 'projects/:projectId',
+        component: AngularParamsPage,
+        paramsSchema: {
+          projectId: {
+            _type: 'number',
+            min: 1,
+          },
+        },
+      },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [AngularRouterHost],
+      providers: [provideVanillaRouter(routes)],
+    }).createComponent(AngularRouterHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(VanillaRouter);
+    await router.navigateByUrl('/projects/42');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Angular params: 42');
+    expect(router.state.current?.data['__params']).toEqual({ projectId: 42 });
+  });
+
   it('mounts Streamix components and resolves links with its base href', async () => {
     window.history.replaceState(null, '', '/app/');
     const routes: StreamixRoutes = [
@@ -175,6 +212,33 @@ idescribe('Angular router adapters', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Streamix page: /page');
     expect(router.state.current?.config.path).toBe('page');
+  });
+
+  it('parses paramsSchema values for Streamix components', async () => {
+    const routes: StreamixRoutes = [
+      {
+        path: 'projects/:projectId',
+        component: StreamixParamsPage,
+        paramsSchema: {
+          projectId: {
+            _type: 'number',
+            min: 1,
+          },
+        },
+      },
+    ];
+    const fixture = TestBed.configureTestingModule({
+      imports: [StreamixRouterHost],
+      providers: [provideStreamixRouter(routes)],
+    }).createComponent(StreamixRouterHost);
+    fixture.detectChanges();
+
+    const router = TestBed.inject(StreamixRouter);
+    await router.navigate('/projects/42');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Streamix params: 42');
+    expect(router.state.current?.data['__params']).toEqual({ projectId: 42 });
   });
 
   it('refreshes VanillaRouterLink href when navigation changes the relative base URL', async () => {

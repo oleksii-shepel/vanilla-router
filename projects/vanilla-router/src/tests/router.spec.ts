@@ -248,6 +248,33 @@ idescribe('Router', () => {
         '',
         '/about'
       );
+      expect(router.state.historyState).toEqual({ from: 'test' });
+      expect(router.state.current?.historyState).toEqual({ from: 'test' });
+    });
+
+    it('should update the current history state without navigating', async () => {
+      router = createRouter({
+        routes: [
+          routeWithComponent('', 'Home'),
+          routeWithComponent('about', 'About'),
+        ],
+        outlet,
+      });
+      router.start();
+
+      await router.navigate('/about', { state: { from: 'test' } });
+
+      const replaceStateSpy = spyOn(window.history, 'replaceState').and.callThrough();
+
+      router.updateHistoryState({ from: 'updated', step: 2 });
+
+      expect(replaceStateSpy).toHaveBeenCalledWith(
+        { from: 'updated', step: 2 },
+        '',
+        '/about',
+      );
+      expect(router.state.historyState).toEqual({ from: 'updated', step: 2 });
+      expect(router.state.current?.historyState).toEqual({ from: 'updated', step: 2 });
     });
 
     it('should handle navigation to external URLs', async () => {
@@ -1347,16 +1374,211 @@ idescribe('Router', () => {
       router.start();
 
       // First navigate to home to have a current route
-      router.navigate('/');
-      await delay(50);
+      await router.navigate('/', { state: { page: 'home' } });
 
       const replaceStateSpy = spyOn(window.history, 'replaceState').and.callThrough();
 
-      router.navigate('/blocked');
+      await router.navigate('/blocked', { state: { page: 'blocked' } });
+
+      expect(replaceStateSpy).toHaveBeenCalledWith({ page: 'home' }, '', '/');
+      expect(router.state.current?.path).toBe('/');
+      expect(router.state.historyState).toEqual({ page: 'home' });
+    });
+
+    it('should run view transitions for DOM commits when enabled', async () => {
+      const transitionDocument = document as Document & {
+        startViewTransition?: (
+          callback: () => void | PromiseLike<void>,
+        ) => { finished: Promise<void> };
+      };
+      const original = transitionDocument.startViewTransition;
+      const startViewTransition = jasmine.createSpy('startViewTransition')
+        .and.callFake((callback: () => void | PromiseLike<void>) => {
+          void callback();
+          return { finished: Promise.resolve() };
+        });
+
+      transitionDocument.startViewTransition = startViewTransition;
+
+      try {
+        router = createRouter({
+          routes: [
+            routeWithComponent('', 'Home'),
+            routeWithComponent('about', 'About'),
+          ],
+          outlet,
+          viewTransitions: true,
+        });
+
+        await router.navigate('/about');
+
+        expect(startViewTransition).toHaveBeenCalled();
+      } finally {
+        transitionDocument.startViewTransition = original;
+      }
+    });
+
+    it('should allow a route to opt into view transitions', async () => {
+      const transitionDocument = document as Document & {
+        startViewTransition?: (
+          callback: () => void | PromiseLike<void>,
+        ) => { finished: Promise<void> };
+      };
+      const original = transitionDocument.startViewTransition;
+      const startViewTransition = jasmine.createSpy('startViewTransition')
+        .and.callFake((callback: () => void | PromiseLike<void>) => {
+          void callback();
+          return { finished: Promise.resolve() };
+        });
+
+      transitionDocument.startViewTransition = startViewTransition;
+
+      try {
+        router = createRouter({
+          routes: [
+            routeWithComponent('', 'Home'),
+            {
+              path: 'about',
+              viewTransition: true,
+              loadComponent: () => Promise.resolve(createComponent('About')),
+            },
+          ],
+          outlet,
+        });
+
+        await router.navigate('/about');
+
+        expect(startViewTransition).toHaveBeenCalled();
+      } finally {
+        transitionDocument.startViewTransition = original;
+      }
+    });
+
+    it('should allow a route to opt out of global view transitions', async () => {
+      const transitionDocument = document as Document & {
+        startViewTransition?: (
+          callback: () => void | PromiseLike<void>,
+        ) => { finished: Promise<void> };
+      };
+      const original = transitionDocument.startViewTransition;
+      const startViewTransition = jasmine.createSpy('startViewTransition')
+        .and.callFake((callback: () => void | PromiseLike<void>) => {
+          void callback();
+          return { finished: Promise.resolve() };
+        });
+
+      transitionDocument.startViewTransition = startViewTransition;
+
+      try {
+        router = createRouter({
+          routes: [
+            routeWithComponent('', 'Home'),
+            {
+              path: 'about',
+              viewTransition: false,
+              loadComponent: () => Promise.resolve(createComponent('About')),
+            },
+          ],
+          outlet,
+          viewTransitions: true,
+        });
+
+        await router.navigate('/about');
+
+        expect(startViewTransition).not.toHaveBeenCalled();
+      } finally {
+        transitionDocument.startViewTransition = original;
+      }
+    });
+
+    it('should evaluate the view transition predicate against navigation context', async () => {
+      const transitionDocument = document as Document & {
+        startViewTransition?: (
+          callback: () => void | PromiseLike<void>,
+        ) => { finished: Promise<void> };
+      };
+      const original = transitionDocument.startViewTransition;
+      const startViewTransition = jasmine.createSpy('startViewTransition')
+        .and.callFake((callback: () => void | PromiseLike<void>) => {
+          void callback();
+          return { finished: Promise.resolve() };
+        });
+      const predicate = jasmine.createSpy('predicate')
+        .and.callFake((context: {
+          from: { path: string } | null;
+          to: { path: string } | null;
+          phase: string;
+          url: URL;
+        }) => context.to?.path === '/about' && context.phase === 'success');
+
+      transitionDocument.startViewTransition = startViewTransition;
+
+      try {
+        router = createRouter({
+          routes: [
+            routeWithComponent('', 'Home'),
+            routeWithComponent('about', 'About'),
+            routeWithComponent('settings', 'Settings'),
+          ],
+          outlet,
+          viewTransitions: predicate,
+        });
+
+        await router.navigate('/about');
+        await router.navigate('/settings');
+
+        const [firstCall] = predicate.calls.allArgs();
+        const [firstContext] = firstCall as [{
+          from: { path: string } | null;
+          to: { path: string } | null;
+          phase: string;
+          url: URL;
+        }];
+
+        expect(firstContext.from).toBeNull();
+        expect(firstContext.to?.path).toBe('/about');
+        expect(firstContext.phase).toBe('success');
+        expect(firstContext.url.pathname).toBe('/about');
+        expect(startViewTransition).toHaveBeenCalledTimes(1);
+      } finally {
+        transitionDocument.startViewTransition = original;
+      }
+    });
+
+    it('should preload lazy routes eagerly when configured', async () => {
+      const aboutLoader = jasmine.createSpy('aboutLoader')
+        .and.returnValue(Promise.resolve(createComponent('About')));
+      const childLoader = jasmine.createSpy('childLoader')
+        .and.returnValue(Promise.resolve(createComponent('Admin')));
+      const loadChildren = jasmine.createSpy('loadChildren')
+        .and.returnValue(Promise.resolve([
+          {
+            path: 'child',
+            loadComponent: childLoader,
+          },
+        ] satisfies Route[]));
+
+      router = createRouter({
+        routes: [
+          {
+            path: 'about',
+            loadComponent: aboutLoader,
+          },
+          {
+            path: 'admin',
+            loadChildren,
+          },
+        ],
+        outlet,
+        preloading: 'eager',
+      });
+      router.start();
+
       await delay(50);
 
-      expect(replaceStateSpy).toHaveBeenCalled();
-      expect(router.state.current?.path).toBe('/');
+      expect(aboutLoader).toHaveBeenCalled();
+      expect(loadChildren).toHaveBeenCalled();
+      expect(childLoader).toHaveBeenCalled();
     });
 
     it('should clear stale error state on blocked navigation', async () => {

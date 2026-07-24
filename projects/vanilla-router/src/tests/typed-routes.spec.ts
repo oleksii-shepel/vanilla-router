@@ -7,6 +7,9 @@ import type {
 const routes = [
   {
     path: 'dashboard/:projectId',
+    paramsSchema: {
+      projectId: s.number({ min: 1 }),
+    },
     searchSchema: {
       tab: s.string('overview'),
       page: s.number({ default: 1, min: 1 }),
@@ -23,8 +26,8 @@ const routes = [
 ] as const satisfies StreamixRoutes;
 
 function assertTypedNavigation(router: StreamixRouter<typeof routes>): void {
-  void router.typed.navigate('dashboard/:projectId', { projectId: '123' });
-  void router.typed.navigate('dashboard/:projectId', { projectId: '123' }, {
+  void router.typed.navigate('dashboard/:projectId', { projectId: 123 });
+  void router.typed.navigate('dashboard/:projectId', { projectId: 123 }, {
     search: {
       tab: 'settings',
       page: 2,
@@ -38,7 +41,7 @@ function assertTypedNavigation(router: StreamixRouter<typeof routes>): void {
     },
   });
 
-  const href = router.typed.href('dashboard/:projectId', { projectId: '123' }, {
+  const href = router.typed.href('dashboard/:projectId', { projectId: 123 }, {
     search: {
       tab: 'overview',
     },
@@ -49,12 +52,12 @@ function assertTypedNavigation(router: StreamixRouter<typeof routes>): void {
 
   // @ts-expect-error missing required params
   void router.typed.navigate('dashboard/:projectId');
-  // @ts-expect-error projectId must be a string
-  void router.typed.navigate('dashboard/:projectId', { projectId: 123 });
+  // @ts-expect-error projectId must be a number
+  void router.typed.navigate('dashboard/:projectId', { projectId: '123' });
   // @ts-expect-error route path must exist in the route tree
   void router.typed.navigate('missing');
   // @ts-expect-error search values must match the configured schema
-  void router.typed.navigate('dashboard/:projectId', { projectId: '123' }, { search: { tab: 123 } });
+  void router.typed.navigate('dashboard/:projectId', { projectId: 123 }, { search: { tab: 123 } });
 }
 
 describe('typed routes typings', () => {

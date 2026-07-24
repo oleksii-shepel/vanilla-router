@@ -20,6 +20,7 @@ export interface ActivatedRoute {
   readonly params: RouteParams;
   readonly queryParams: QueryParams;
   readonly data: RouteData;
+  readonly historyState: unknown;
   readonly config: Route;
 }
 
@@ -72,6 +73,8 @@ export interface Route {
   redirectTo?: string;
   data?: Record<string, unknown>;
   children?: Route[];
+  preload?: boolean;
+  viewTransition?: boolean;
   canActivate?: CanActivate[];
   canDeactivate?: CanDeactivate[];
   resolve?: Record<string, Resolve>;
@@ -85,6 +88,22 @@ export interface NavigationOptions {
 }
 
 export type ScrollRestorationMode = 'restore' | 'top' | 'preserve';
+export type PreloadingStrategy = 'none' | 'eager' | 'idle';
+export type ViewTransitionPhase = 'success' | 'not-found' | 'error';
+
+export interface ViewTransitionContext {
+  readonly url: URL;
+  readonly from: ActivatedRoute | null;
+  readonly to: ActivatedRoute | null;
+  readonly phase: ViewTransitionPhase;
+  readonly routeConfig: Route | null;
+  readonly routeChain?: readonly Route[];
+  readonly error?: unknown;
+}
+
+export type ViewTransitionsOption =
+  | boolean
+  | ((context: ViewTransitionContext) => boolean);
 
 export interface RouterState {
   readonly current: ActivatedRoute | null;
@@ -95,6 +114,7 @@ export interface RouterState {
   readonly params: RouteParams;
   readonly query: QueryParams;
   readonly data: RouteData;
+  readonly historyState: unknown;
   readonly routeConfig: Route | null;
 }
 
@@ -105,6 +125,8 @@ export interface Router {
   dispose(): void;
   navigate(target: string | URL, options?: NavigationOptions): Promise<boolean>;
   replace(target: string | URL, state?: unknown): Promise<boolean>;
+  updateHistoryState(state: unknown): void;
+  preload(): Promise<void>;
   back(): void;
   forward(): void;
   href(target: string): string;
@@ -120,6 +142,8 @@ export interface RouterConfig {
   /** Skips programmatic navigation to the active URL when set to `'ignore'`. */
   onSameUrlNavigation?: 'ignore';
   scrollRestoration?: ScrollRestorationMode;
+  preloading?: PreloadingStrategy;
+  viewTransitions?: ViewTransitionsOption;
   navigateExternal?: (url: URL) => void;
   onOutletActivate?: (outlet: HTMLElement, component: unknown) => void;
   render?: (outlet: HTMLElement, node: Node, route: ActivatedRoute) => void;
@@ -149,6 +173,7 @@ interface ScrollPosition {
 interface HistoryEntry {
   readonly href: string;
   readonly scroll: ScrollPosition;
+  readonly state: unknown;
 }
 
 interface HistoryUpdate {
@@ -157,6 +182,7 @@ interface HistoryUpdate {
   readonly nextIndex: number;
   readonly previousEntry?: HistoryEntry;
   readonly previousScroll: ScrollPosition;
+  readonly nextEntry?: HistoryEntry;
 }
 
 interface RouteMatch {
@@ -337,6 +363,8 @@ export function createRouter(config: RouterConfig): Router {
   const baseHref = normalizeBaseHref(config.baseHref ?? '/');
   const maxRedirects = config.maxRedirects ?? 10;
   const scrollRestoration = config.scrollRestoration ?? 'preserve';
+  const preloading = config.preloading ?? 'none';
+  const viewTransitions = config.viewTransitions ?? false;
 
   const routePatterns = new WeakMap<Route, RoutePattern>();
   const lazyChildren = new WeakMap<Route, Promise<Route[]>>();
@@ -355,6 +383,8 @@ export function createRouter(config: RouterConfig): Router {
   let startRequestQueued = false;
   let historyEntries: HistoryEntry[] = [];
   let historyIndex = -1;
+  let preloadTask: Promise<void> | null = null;
+  let preloadQueued = false;
 
   function trace(message: string, ...values: unknown[]): void {
     if (config.enableTracing) console.debug(`[Router] ${message}`, ...values);
@@ -395,6 +425,10 @@ export function createRouter(config: RouterConfig): Router {
     };
   }
 
+  function readHistoryState(): unknown {
+    return window.history.state ?? null;
+  }
+
   function scrollToPosition(position: ScrollPosition): void {
     window.scrollTo(position.x, position.y);
   }
@@ -404,7 +438,11 @@ export function createRouter(config: RouterConfig): Router {
       return;
     }
 
-    historyEntries = [{ href: currentHref(), scroll: readScroll() }];
+    historyEntries = [{
+      href: currentHref(),
+      scroll: readScroll(),
+      state: readHistoryState(),
+    }];
     historyIndex = 0;
   }
 
@@ -416,6 +454,7 @@ export function createRouter(config: RouterConfig): Router {
         historyEntries[historyIndex] = {
           href: entry.href,
           scroll,
+          state: entry.state,
         };
       }
     }
@@ -423,44 +462,51 @@ export function createRouter(config: RouterConfig): Router {
   }
 
   function createDefaultHistoryUpdate(): HistoryUpdate {
-    return {
-      type: 'none',
-      previousIndex: historyIndex,
-      nextIndex: historyIndex,
-      previousScroll: readScroll(),
-    };
+      return {
+        type: 'none',
+        previousIndex: historyIndex,
+        nextIndex: historyIndex,
+        previousScroll: readScroll(),
+        previousEntry: historyEntries[historyIndex],
+      };
   }
 
   function createHistoryUpdate(
     href: string,
     replace: boolean,
+    state: unknown,
   ): HistoryUpdate {
     ensureHistoryEntry();
     const previousScroll = saveCurrentScroll();
     const previousIndex = historyIndex;
+    const nextEntry: HistoryEntry = {
+      href,
+      scroll: replace ? previousScroll : ZERO_SCROLL,
+      state: state ?? null,
+    };
 
     if (replace) {
       const previousEntry = historyEntries[historyIndex];
-      historyEntries[historyIndex] = {
-        href,
-        scroll: previousScroll,
-      };
+      historyEntries[historyIndex] = nextEntry;
       return {
         type: 'replace',
         previousIndex,
         nextIndex: historyIndex,
         previousEntry,
         previousScroll,
+        nextEntry,
       };
     }
 
     historyEntries = historyEntries.slice(0, historyIndex + 1);
-    historyEntries.push({ href, scroll: ZERO_SCROLL });
+    historyEntries.push(nextEntry);
     return {
       type: 'push',
       previousIndex,
       nextIndex: historyIndex + 1,
       previousScroll,
+      previousEntry: historyEntries[previousIndex],
+      nextEntry,
     };
   }
 
@@ -502,12 +548,26 @@ export function createRouter(config: RouterConfig): Router {
     const previousScroll = saveCurrentScroll();
     const previousIndex = historyIndex;
     const resolvedIndex = findHistoryIndexByHref(href);
+    const nextIndex = resolvedIndex >= 0 ? resolvedIndex : previousIndex;
+    const nextEntry = historyEntries[nextIndex]
+      ? {
+          ...historyEntries[nextIndex]!,
+          href,
+          state: readHistoryState(),
+        }
+      : {
+          href,
+          scroll: ZERO_SCROLL,
+          state: readHistoryState(),
+        };
 
     return {
       type: 'popstate',
       previousIndex,
-      nextIndex: resolvedIndex >= 0 ? resolvedIndex : previousIndex,
+      nextIndex,
       previousScroll,
+      previousEntry: historyEntries[previousIndex],
+      nextEntry,
     };
   }
 
@@ -534,18 +594,29 @@ export function createRouter(config: RouterConfig): Router {
     switch (update.type) {
       case 'push':
       case 'replace':
-      case 'popstate':
         historyIndex = update.nextIndex;
-        if (historyEntries[historyIndex]) {
-          historyEntries[historyIndex] = {
-            href,
-            scroll: historyEntries[historyIndex]!.scroll,
-          };
-        } else {
-          historyEntries.push({ href, scroll: ZERO_SCROLL });
-          historyIndex = historyEntries.length - 1;
-        }
+        historyEntries[historyIndex] = update.nextEntry ?? {
+          href,
+          scroll: update.type === 'replace' ? update.previousScroll : ZERO_SCROLL,
+          state: null,
+        };
         return;
+      case 'popstate': {
+        historyIndex = update.nextIndex;
+        const existingEntry = historyEntries[historyIndex];
+        historyEntries[historyIndex] = existingEntry
+          ? {
+              href,
+              scroll: existingEntry.scroll,
+              state: update.nextEntry?.state ?? existingEntry.state,
+            }
+          : update.nextEntry ?? {
+              href,
+              scroll: ZERO_SCROLL,
+              state: null,
+            };
+        return;
+      }
       case 'none':
         ensureHistoryEntry();
         return;
@@ -589,8 +660,118 @@ export function createRouter(config: RouterConfig): Router {
   function restoreActiveUrl(): void {
     const href = activeHref();
     if (href) {
-      window.history.replaceState(window.history.state, '', href);
+      window.history.replaceState(currentState?.historyState ?? null, '', href);
       dispatchRouterLocationChange();
+    }
+  }
+
+  function applyHistoryStateToRoute(
+    route: ActiveRoute,
+    historyState: unknown,
+  ): ActiveRoute {
+    const routeStates = route.routeStates.map(routeState => ({
+      ...routeState,
+      historyState,
+    }));
+
+    return {
+      ...route,
+      historyState,
+      routeStates: Object.freeze(routeStates),
+    };
+  }
+
+  function updateCurrentHistoryEntry(entry: HistoryEntry): void {
+    if (historyIndex < 0) {
+      return;
+    }
+    historyEntries[historyIndex] = entry;
+  }
+
+  function updateHistoryState(state: unknown): void {
+    if (disposed) {
+      throw new Error('Cannot update history state on a disposed router');
+    }
+
+    ensureHistoryEntry();
+    const entry = historyEntries[historyIndex] ?? {
+      href: currentHref(),
+      scroll: readScroll(),
+      state: null,
+    };
+    const nextEntry: HistoryEntry = {
+      href: entry.href,
+      scroll: readScroll(),
+      state: state ?? null,
+    };
+
+    window.history.replaceState(nextEntry.state, '', nextEntry.href);
+    updateCurrentHistoryEntry(nextEntry);
+
+    if (currentState) {
+      currentState = applyHistoryStateToRoute(currentState, nextEntry.state);
+      notifyStateChange();
+    }
+  }
+
+  function readRouteViewTransition(
+    routeChain: readonly Route[] | undefined,
+  ): boolean | undefined {
+    if (!routeChain) {
+      return undefined;
+    }
+
+    for (let index = routeChain.length - 1; index >= 0; index--) {
+      const value = routeChain[index]?.viewTransition;
+      if (value !== undefined) {
+        return value;
+      }
+    }
+
+    return undefined;
+  }
+
+  function shouldUseViewTransition(
+    context: ViewTransitionContext,
+  ): boolean {
+    const routeOverride = readRouteViewTransition(context.routeChain);
+    if (routeOverride !== undefined) {
+      return routeOverride;
+    }
+
+    return typeof viewTransitions === 'function'
+      ? viewTransitions(context)
+      : viewTransitions;
+  }
+
+  function runWithViewTransition(
+    context: ViewTransitionContext,
+    action: () => void,
+  ): void {
+    if (!shouldUseViewTransition(context)) {
+      action();
+      return;
+    }
+
+    const transitionDocument = document as Document & {
+      startViewTransition?: (
+        callback: () => void | PromiseLike<void>,
+      ) => { finished: PromiseLike<unknown> };
+    };
+    const startViewTransition = transitionDocument.startViewTransition;
+
+    if (typeof startViewTransition !== 'function') {
+      action();
+      return;
+    }
+
+    try {
+      void Promise.resolve(
+        startViewTransition.call(transitionDocument, () => action()).finished,
+      ).catch(error => trace('View transition failed', error));
+    } catch (error) {
+      trace('View transition setup failed', error);
+      action();
     }
   }
 
@@ -719,7 +900,8 @@ export function createRouter(config: RouterConfig): Router {
     path: string,
     params: RouteParams,
     queryParams: QueryParams,
-    data: RouteData
+    data: RouteData,
+    historyState: unknown,
   ): readonly ActivatedRoute[] {
     return chain.map(route => ({
       url,
@@ -727,8 +909,99 @@ export function createRouter(config: RouterConfig): Router {
       params,
       queryParams,
       data,
+      historyState,
       config: route,
     }));
+  }
+
+  function shouldPreloadRoute(route: Route): boolean {
+    return route.preload !== false;
+  }
+
+  async function preloadBranch(
+    route: Route,
+    seen: WeakSet<Route>,
+  ): Promise<void> {
+    if (seen.has(route)) {
+      return;
+    }
+    seen.add(route);
+
+    if (shouldPreloadRoute(route) && route.loadComponent) {
+      try {
+        await route.loadComponent();
+      } catch (error) {
+        trace('Route component preload failed', route.path, error);
+      }
+    }
+
+    const childRoutes = route.children ?? [];
+    for (const child of childRoutes) {
+      await preloadBranch(child, seen);
+    }
+
+    if (!shouldPreloadRoute(route) || !route.loadChildren) {
+      return;
+    }
+
+    try {
+      const lazyRoutes = await getChildren(route);
+      for (const child of lazyRoutes) {
+        await preloadBranch(child, seen);
+      }
+    } catch (error) {
+      trace('Route children preload failed', route.path, error);
+    }
+  }
+
+  async function runPreloading(): Promise<void> {
+    if (disposed) {
+      return;
+    }
+
+    const seen = new WeakSet<Route>();
+    for (const route of config.routes) {
+      await preloadBranch(route, seen);
+    }
+  }
+
+  function preload(): Promise<void> {
+    preloadQueued = false;
+    preloadTask ??= runPreloading().finally(() => {
+      preloadTask = null;
+    });
+    return preloadTask;
+  }
+
+  function schedulePreloading(): void {
+    if (disposed || preloading === 'none' || preloadTask || preloadQueued) {
+      return;
+    }
+
+    preloadQueued = true;
+    const run = () => {
+      if (disposed) {
+        preloadQueued = false;
+        return;
+      }
+      void preload();
+    };
+
+    if (preloading === 'eager') {
+      queueMicrotask(run);
+      return;
+    }
+
+    const requestIdle = (window as Window & {
+      requestIdleCallback?: (callback: () => void) => number;
+    }).requestIdleCallback;
+
+    if (typeof requestIdle === 'function') {
+      requestIdle(() => run());
+      return;
+    }
+
+    window.setTimeout(run, 0);
   }
 
   async function runCanDeactivateGuards(
@@ -936,12 +1209,14 @@ export function createRouter(config: RouterConfig): Router {
     }
 
     const staticData = Object.assign({}, ...match.chain.map(route => route.data ?? {}));
+    const historyState = request.historyUpdate.nextEntry?.state ?? readHistoryState();
     const baseRoute: ActivatedRoute = {
       url: request.url,
       path,
       params: Object.freeze({ ...match.params }),
       queryParams: readQuery(request.url),
       data: Object.freeze({ ...staticData }),
+      historyState,
       config: match.route,
     };
 
@@ -991,7 +1266,8 @@ export function createRouter(config: RouterConfig): Router {
       path,
       baseRoute.params,
       baseRoute.queryParams,
-      mergedData
+      mergedData,
+      historyState,
     );
 
     const activatedRoute: ActiveRoute = {
@@ -1028,8 +1304,9 @@ export function createRouter(config: RouterConfig): Router {
         }
 
         const href = url.pathname + url.search + url.hash;
-        const historyUpdate = createHistoryUpdate(href, redirect.replace);
-        window.history[redirect.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
+        const historyState = window.history.state;
+        const historyUpdate = createHistoryUpdate(href, redirect.replace, historyState);
+        window.history[redirect.replace ? 'replaceState' : 'pushState'](historyState, '', href);
         dispatchRouterLocationChange();
         void requestNavigation(url, 0, request.completion, historyUpdate);
         return;
@@ -1087,13 +1364,22 @@ export function createRouter(config: RouterConfig): Router {
 
     switch (result.type) {
       case 'success': {
-        // Dispose while the old component is still connected to its outlet.
-        replaceActiveRender(result.rendered);
-        const outlet = resolveOutlet();
-        if (outlet) {
-          render(outlet, result.node, result.route);
-          notifyOutletActivate(outlet, result.component);
-        }
+        runWithViewTransition({
+          url: result.request.url,
+          from: currentState,
+          to: result.route,
+          phase: 'success',
+          routeConfig: result.route.config,
+          routeChain: result.route.chain,
+        }, () => {
+          // Dispose while the old component is still connected to its outlet.
+          replaceActiveRender(result.rendered);
+          const outlet = resolveOutlet();
+          if (outlet) {
+            render(outlet, result.node, result.route);
+            notifyOutletActivate(outlet, result.component);
+          }
+        });
         commitHistoryUpdate(
           result.request.historyUpdate,
           result.request.url.pathname + result.request.url.search + result.request.url.hash,
@@ -1130,8 +1416,9 @@ export function createRouter(config: RouterConfig): Router {
         }
 
         const href = url.pathname + url.search + url.hash;
-        const historyUpdate = createHistoryUpdate(href, result.replace);
-        window.history[result.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
+        const historyState = window.history.state;
+        const historyUpdate = createHistoryUpdate(href, result.replace, historyState);
+        window.history[result.replace ? 'replaceState' : 'pushState'](historyState, '', href);
         dispatchRouterLocationChange();
         void requestNavigation(
           url,
@@ -1154,9 +1441,17 @@ export function createRouter(config: RouterConfig): Router {
         return;
       }
       case 'not-found': {
-        const outlet = resolveOutlet();
-        if (outlet) renderNotFound(outlet, result.request.url);
-        replaceActiveRender(null);
+        runWithViewTransition({
+          url: result.request.url,
+          from: currentState,
+          to: null,
+          phase: 'not-found',
+          routeConfig: null,
+        }, () => {
+          const outlet = resolveOutlet();
+          if (outlet) renderNotFound(outlet, result.request.url);
+          replaceActiveRender(null);
+        });
         commitHistoryUpdate(
           result.request.historyUpdate,
           result.request.url.pathname + result.request.url.search + result.request.url.hash,
@@ -1172,10 +1467,19 @@ export function createRouter(config: RouterConfig): Router {
         return;
       }
       case 'error': {
-        const outlet = resolveOutlet();
         restoreActiveUrl();
-        if (outlet) renderError(outlet, result.error);
-        replaceActiveRender(null);
+        runWithViewTransition({
+          url: result.request.url,
+          from: currentState,
+          to: null,
+          phase: 'error',
+          routeConfig: null,
+          error: result.error,
+        }, () => {
+          const outlet = resolveOutlet();
+          if (outlet) renderError(outlet, result.error);
+          replaceActiveRender(null);
+        });
         rollbackHistoryUpdate(result.request.historyUpdate);
         currentState = null;
         requestState = null;
@@ -1243,8 +1547,9 @@ export function createRouter(config: RouterConfig): Router {
     }
 
     const href = url.pathname + url.search + url.hash;
-    const historyUpdate = createHistoryUpdate(href, options.replace ?? false);
-    window.history[options.replace ? 'replaceState' : 'pushState'](options.state ?? null, '', href);
+    const historyState = options.state ?? null;
+    const historyUpdate = createHistoryUpdate(href, options.replace ?? false, historyState);
+    window.history[options.replace ? 'replaceState' : 'pushState'](historyState, '', href);
     dispatchRouterLocationChange();
     return requestNavigation(url, 0, undefined, historyUpdate);
   }
@@ -1261,6 +1566,7 @@ export function createRouter(config: RouterConfig): Router {
     started = true;
     window.addEventListener('popstate', handlePopState);
     document.addEventListener('click', handleClick);
+    schedulePreloading();
 
     if (startRequestQueued) return;
     startRequestQueued = true;
@@ -1341,6 +1647,10 @@ export function createRouter(config: RouterConfig): Router {
       if (disposed) return EMPTY_DATA;
       return currentState?.data ?? EMPTY_DATA;
     },
+    get historyState() {
+      if (disposed) return null;
+      return currentState?.historyState ?? readHistoryState();
+    },
     get routeConfig() {
       if (disposed) return null;
       return currentState?.config ?? null;
@@ -1358,6 +1668,8 @@ export function createRouter(config: RouterConfig): Router {
     },
     navigate: (target, options) => navigate(target, options),
     replace: (target, state) => replace(target, state),
+    updateHistoryState: (state) => updateHistoryState(state),
+    preload: () => preload(),
     back: () => window.history.back(),
     forward: () => window.history.forward(),
     href: (target) => href(target),

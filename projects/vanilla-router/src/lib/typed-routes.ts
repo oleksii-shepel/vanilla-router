@@ -1,10 +1,13 @@
 import type { StreamixRoute, StreamixRoutes } from './streamix-router';
 import {
+  type InferParamType,
   type InferSearchType,
+  type ParamSchema,
   type SearchSchema,
 } from './search-schema';
 
 type SearchableRoute = StreamixRoute & {
+  readonly paramsSchema?: Record<string, ParamSchema<unknown>>;
   readonly searchSchema?: Record<string, SearchSchema<unknown>>;
   readonly children?: readonly SearchableRoute[];
 };
@@ -75,6 +78,18 @@ type RouteSearch<TRoute> = TRoute extends { searchSchema: infer TSchema }
     : never
   : never;
 
+type RouteParamsFromSchema<TRoute, TPath extends string> =
+  TRoute extends { paramsSchema: infer TSchema }
+    ? TSchema extends Record<string, ParamSchema<unknown>>
+      ? {
+          [K in ExtractParam<TPath>]:
+            K extends keyof InferParamType<TSchema>
+              ? InferParamType<TSchema>[K]
+              : string;
+        }
+      : ParamsFromPath<TPath>
+    : ParamsFromPath<TPath>;
+
 export interface TypedNavigateOptions<TSearch = never> {
   replace?: boolean;
   state?: unknown;
@@ -113,7 +128,7 @@ type NavigateCall<
     ) => Promise<boolean>
   : (
       path: TPath,
-      params: ParamsFromPath<TPath>,
+      params: RouteParamsFromSchema<TRoute, TPath>,
       options?: TypedNavigateOptions<RouteSearch<TRoute>>,
     ) => Promise<boolean>;
 
@@ -123,7 +138,7 @@ type HrefCall<TPath extends string, TRoute> = string extends TPath
     ? (path: TPath, options?: TypedHrefOptions<RouteSearch<TRoute>>) => string
     : (
         path: TPath,
-        params: ParamsFromPath<TPath>,
+        params: RouteParamsFromSchema<TRoute, TPath>,
         options?: TypedHrefOptions<RouteSearch<TRoute>>,
       ) => string;
 
@@ -204,6 +219,50 @@ function serializeKnownSearch(
   return serialized ? `?${serialized}` : '';
 }
 
+function serializeKnownParams(
+  schema: Record<string, ParamSchema<unknown>>,
+  values: Record<string, unknown>,
+): Record<string, string> {
+  const params: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) {
+      continue;
+    }
+
+    const spec = schema[key];
+    if (!spec) {
+      params[key] = String(value);
+      continue;
+    }
+
+    if (spec._type === 'optional') {
+      if (spec.inner._type === 'date' && value instanceof Date) {
+        params[key] = value.toISOString();
+      } else if (spec.inner._type === 'boolean') {
+        params[key] = value ? 'true' : 'false';
+      } else {
+        params[key] = String(value);
+      }
+      continue;
+    }
+
+    if (spec._type === 'date' && value instanceof Date) {
+      params[key] = value.toISOString();
+      continue;
+    }
+
+    if (spec._type === 'boolean') {
+      params[key] = value ? 'true' : 'false';
+      continue;
+    }
+
+    params[key] = String(value);
+  }
+
+  return params;
+}
+
 export interface TypedRouter<T extends StreamixRoutes> {
   readonly navigate: TypedNavigate<T>;
   readonly href: TypedHref<T>;
@@ -217,6 +276,10 @@ export function createTypedRouter<T extends StreamixRoutes>(
   ) => Promise<boolean>,
   href: (target: string | URL) => string,
 ): TypedRouter<T> {
+  const paramsSchemaMap = new Map<
+    string,
+    Record<string, ParamSchema<unknown>>
+  >();
   const searchSchemaMap = new Map<
     string,
     Record<string, SearchSchema<unknown>>
@@ -225,6 +288,10 @@ export function createTypedRouter<T extends StreamixRoutes>(
   function collectSchemas(routesArray: SearchableRoutes, prefix = ''): void {
     for (const route of routesArray) {
       const fullPath = prefix ? `${prefix}/${route.path}` : route.path;
+
+      if (route.paramsSchema) {
+        paramsSchemaMap.set(fullPath, route.paramsSchema);
+      }
 
       if (route.searchSchema) {
         searchSchemaMap.set(fullPath, route.searchSchema);
@@ -240,10 +307,14 @@ export function createTypedRouter<T extends StreamixRoutes>(
 
   function buildTarget(
     path: string,
-    params?: Record<string, string>,
+    params?: Record<string, unknown>,
     search?: Record<string, unknown>,
   ): string {
-    let target = params ? interpolatePath(path, params) : path;
+    const paramsSchema = paramsSchemaMap.get(path);
+    const serializedParams = paramsSchema && params
+      ? serializeKnownParams(paramsSchema, params)
+      : params as Record<string, string> | undefined;
+    let target = serializedParams ? interpolatePath(path, serializedParams) : path;
 
     if (search && Object.keys(search).length > 0) {
       const schema = searchSchemaMap.get(path);
@@ -271,7 +342,7 @@ export function createTypedRouter<T extends StreamixRoutes>(
   return {
     navigate: ((path: string, ...args: unknown[]) => {
       const params = hasPathParams(path)
-        ? (args[0] as Record<string, string> | undefined)
+        ? (args[0] as Record<string, unknown> | undefined)
         : undefined;
       const options = params
         ? (args[1] as TypedNavigateOptions | undefined)
@@ -291,7 +362,7 @@ export function createTypedRouter<T extends StreamixRoutes>(
 
     href: ((path: string, ...args: unknown[]) => {
       const params = hasPathParams(path)
-        ? (args[0] as Record<string, string> | undefined)
+        ? (args[0] as Record<string, unknown> | undefined)
         : undefined;
       const options = params
         ? (args[1] as TypedHrefOptions | undefined)

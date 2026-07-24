@@ -31,6 +31,7 @@ import {
 
 import { unwrapDefault, watchRouterLocation } from './adapter-utils';
 import { resolveRouterUrl, routerHref } from './router-url';
+import { parseParamsRecord, type ParamSchema } from './search-schema';
 import {
   OUTLET_ACTIVATE_EVENT,
   OUTLET_DEACTIVATE_EVENT,
@@ -42,6 +43,7 @@ import {
   CanDeactivate,
   NavigationContext,
   NavigationOptions,
+  PreloadingStrategy,
   Resolve,
   Route,
   RouteComponent,
@@ -49,6 +51,7 @@ import {
   Router,
   RouterState,
   type ScrollRestorationMode,
+  type ViewTransitionsOption,
   createRouter,
 } from './vanilla-router';
 
@@ -63,6 +66,9 @@ export interface AngularRoute {
   redirectTo?: string;
   data?: Record<string, unknown>;
   children?: AngularRoutes;
+  preload?: boolean;
+  viewTransition?: boolean;
+  paramsSchema?: Record<string, ParamSchema<unknown>>;
   canActivate?: CanActivate[];
   canDeactivate?: CanDeactivate[];
   resolve?: Record<string, Resolve>;
@@ -76,6 +82,8 @@ export interface VanillaRouterOptions {
   maxRedirects?: number;
   onSameUrlNavigation?: 'ignore';
   scrollRestoration?: ScrollRestorationMode;
+  preloading?: PreloadingStrategy;
+  viewTransitions?: ViewTransitionsOption;
 }
 
 interface RouterConfiguration extends VanillaRouterOptions {
@@ -91,6 +99,7 @@ const EMPTY_ROUTER_STATE: RouterState = Object.freeze({
   params: Object.freeze({}),
   query: Object.freeze({}),
   data: Object.freeze({}),
+  historyState: null,
   routeConfig: null,
 });
 
@@ -104,6 +113,7 @@ function snapshotRouterState(state: RouterState): RouterState {
     params: state.params,
     query: state.query,
     data: state.data,
+    historyState: state.historyState,
     routeConfig: state.routeConfig,
   });
 }
@@ -189,6 +199,14 @@ export class VanillaRouter implements OnDestroy {
     return this.navigateByUrl(linkTarget(commands), options);
   }
 
+  updateHistoryState(state: unknown): void {
+    this.requireRouter().updateHistoryState(state);
+  }
+
+  preload(): Promise<void> {
+    return this.requireRouter().preload();
+  }
+
   href(target: string | readonly unknown[]): string {
     const url = linkTarget(target);
     return this.router?.href(url) ?? routerHref(
@@ -217,6 +235,8 @@ export class VanillaRouter implements OnDestroy {
         maxRedirects: this.configuration.maxRedirects,
         onSameUrlNavigation: this.configuration.onSameUrlNavigation,
         scrollRestoration: this.configuration.scrollRestoration,
+        preloading: this.configuration.preloading,
+        viewTransitions: this.configuration.viewTransitions,
         onOutletActivate: (target, component) => {
           dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
         },
@@ -275,9 +295,11 @@ export class VanillaRouter implements OnDestroy {
       path: route.path,
       redirectTo: route.redirectTo,
       data: route.data,
+      preload: route.preload,
+      viewTransition: route.viewTransition,
       canActivate: this.wrapCanActivate(route.canActivate, environmentInjector),
       canDeactivate: this.wrapCanDeactivate(route.canDeactivate, environmentInjector),
-      resolve: this.wrapResolvers(route.resolve, environmentInjector),
+      resolve: this.wrapResolvers(route.resolve, route.paramsSchema, environmentInjector),
       children: route.children ? this.toVanillaRoutes(route.children, environmentInjector) : undefined,
       loadComponent: component
         ? () => this.angularComponent(component, environmentInjector)
@@ -349,10 +371,20 @@ export class VanillaRouter implements OnDestroy {
 
   private wrapResolvers(
     resolvers: Record<string, Resolve> | undefined,
+    paramsSchema: Record<string, ParamSchema<unknown>> | undefined,
     environmentInjector: EnvironmentInjector,
   ): Record<string, Resolve> | undefined {
-    if (!resolvers) return undefined;
-    return Object.fromEntries(Object.entries(resolvers).map(([key, resolver]) => [
+    if (!resolvers && !paramsSchema) return undefined;
+
+    const mergedResolvers: Record<string, Resolve> = {
+      ...resolvers,
+      ...(paramsSchema ? {
+        __params: (context: NavigationContext) =>
+          parseParamsRecord(paramsSchema, context.params),
+      } : {}),
+    };
+
+    return Object.fromEntries(Object.entries(mergedResolvers).map(([key, resolver]) => [
       key,
       (context: NavigationContext) => runInInjectionContext(environmentInjector, () =>
         typeof resolver === 'function' ? resolver(context) : resolver.resolve(context)
