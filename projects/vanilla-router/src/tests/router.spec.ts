@@ -1268,6 +1268,68 @@ idescribe('Router', () => {
       expect(router.state.current?.path).toBe('/');
     });
 
+    it('should scroll to the top after programmatic navigation when configured', async () => {
+      let scrollX = 24;
+      let scrollY = 160;
+      spyOnProperty(window, 'scrollX', 'get').and.callFake(() => scrollX);
+      spyOnProperty(window, 'scrollY', 'get').and.callFake(() => scrollY);
+      const scrollToSpy = spyOn(window, 'scrollTo').and.callFake((x?: number | ScrollToOptions, y?: number) => {
+        if (typeof x === 'number') {
+          scrollX = x;
+          scrollY = y ?? 0;
+        }
+      });
+
+      router = createRouter({
+        routes: [
+          routeWithComponent('', 'Home'),
+          routeWithComponent('about', 'About'),
+        ],
+        outlet,
+        scrollRestoration: 'top',
+      });
+      router.start();
+
+      await router.navigate('/about');
+
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+    });
+
+    it('should restore the saved scroll position on popstate when configured', async () => {
+      let scrollX = 30;
+      let scrollY = 140;
+      spyOnProperty(window, 'scrollX', 'get').and.callFake(() => scrollX);
+      spyOnProperty(window, 'scrollY', 'get').and.callFake(() => scrollY);
+      const scrollToSpy = spyOn(window, 'scrollTo').and.callFake((x?: number | ScrollToOptions, y?: number) => {
+        if (typeof x === 'number') {
+          scrollX = x;
+          scrollY = y ?? 0;
+        }
+      });
+
+      router = createRouter({
+        routes: [
+          routeWithComponent('', 'Home'),
+          routeWithComponent('about', 'About'),
+        ],
+        outlet,
+        scrollRestoration: 'restore',
+      });
+      router.start();
+
+      await router.navigate('/about');
+
+      scrollX = 320;
+      scrollY = 480;
+      window.history.back();
+      const popstateEvent = new PopStateEvent('popstate');
+      window.dispatchEvent(popstateEvent);
+      await delay(50);
+
+      expect(scrollToSpy).toHaveBeenCalledWith(30, 140);
+      expect(router.state.current?.path).toBe('/');
+    });
+
     it('should restore active URL on blocked navigation', async () => {
       const config: RouterConfig = {
         routes: [

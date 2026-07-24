@@ -84,6 +84,8 @@ export interface NavigationOptions {
   state?: unknown;
 }
 
+export type ScrollRestorationMode = 'restore' | 'top' | 'preserve';
+
 export interface RouterState {
   readonly current: ActivatedRoute | null;
   readonly pending: boolean;
@@ -117,6 +119,7 @@ export interface RouterConfig {
   maxRedirects?: number;
   /** Skips programmatic navigation to the active URL when set to `'ignore'`. */
   onSameUrlNavigation?: 'ignore';
+  scrollRestoration?: ScrollRestorationMode;
   navigateExternal?: (url: URL) => void;
   onOutletActivate?: (outlet: HTMLElement, component: unknown) => void;
   render?: (outlet: HTMLElement, node: Node, route: ActivatedRoute) => void;
@@ -130,11 +133,30 @@ interface NavigationRequest {
   readonly url: URL;
   readonly redirectCount: number;
   readonly completion: NavigationCompletion;
+  readonly historyUpdate: HistoryUpdate;
 }
 
 interface NavigationCompletion {
   settled: boolean;
   resolve(success: boolean): void;
+}
+
+interface ScrollPosition {
+  readonly x: number;
+  readonly y: number;
+}
+
+interface HistoryEntry {
+  readonly href: string;
+  readonly scroll: ScrollPosition;
+}
+
+interface HistoryUpdate {
+  readonly type: 'none' | 'push' | 'replace' | 'popstate';
+  readonly previousIndex: number;
+  readonly nextIndex: number;
+  readonly previousEntry?: HistoryEntry;
+  readonly previousScroll: ScrollPosition;
 }
 
 interface RouteMatch {
@@ -201,6 +223,7 @@ interface ActiveRender {
 const EMPTY_PARAMS: RouteParams = Object.freeze({});
 const EMPTY_QUERY: QueryParams = Object.freeze({});
 const EMPTY_DATA: RouteData = Object.freeze({});
+const ZERO_SCROLL: ScrollPosition = Object.freeze({ x: 0, y: 0 });
 
 function splitPath(path: string): string[] {
   return normalizePath(path).split('/').filter(Boolean);
@@ -313,6 +336,7 @@ export function createRouter(config: RouterConfig): Router {
   const navigateExternal = config.navigateExternal ?? ((url: URL) => window.location.assign(url.href));
   const baseHref = normalizeBaseHref(config.baseHref ?? '/');
   const maxRedirects = config.maxRedirects ?? 10;
+  const scrollRestoration = config.scrollRestoration ?? 'preserve';
 
   const routePatterns = new WeakMap<Route, RoutePattern>();
   const lazyChildren = new WeakMap<Route, Promise<Route[]>>();
@@ -329,6 +353,8 @@ export function createRouter(config: RouterConfig): Router {
   let activeController: AbortController | null = null;
   let activeRender: ActiveRender | null = null;
   let startRequestQueued = false;
+  let historyEntries: HistoryEntry[] = [];
+  let historyIndex = -1;
 
   function trace(message: string, ...values: unknown[]): void {
     if (config.enableTracing) console.debug(`[Router] ${message}`, ...values);
@@ -356,6 +382,195 @@ export function createRouter(config: RouterConfig): Router {
   function clearOutlet(): void {
     const outlet = resolveOutlet();
     if (outlet) outlet.replaceChildren();
+  }
+
+  function currentHref(): string {
+    return window.location.pathname + window.location.search + window.location.hash;
+  }
+
+  function readScroll(): ScrollPosition {
+    return {
+      x: window.scrollX,
+      y: window.scrollY,
+    };
+  }
+
+  function scrollToPosition(position: ScrollPosition): void {
+    window.scrollTo(position.x, position.y);
+  }
+
+  function ensureHistoryEntry(): void {
+    if (historyEntries.length > 0) {
+      return;
+    }
+
+    historyEntries = [{ href: currentHref(), scroll: readScroll() }];
+    historyIndex = 0;
+  }
+
+  function saveCurrentScroll(): ScrollPosition {
+    const scroll = readScroll();
+    if (historyIndex >= 0) {
+      const entry = historyEntries[historyIndex];
+      if (entry) {
+        historyEntries[historyIndex] = {
+          href: entry.href,
+          scroll,
+        };
+      }
+    }
+    return scroll;
+  }
+
+  function createDefaultHistoryUpdate(): HistoryUpdate {
+    return {
+      type: 'none',
+      previousIndex: historyIndex,
+      nextIndex: historyIndex,
+      previousScroll: readScroll(),
+    };
+  }
+
+  function createHistoryUpdate(
+    href: string,
+    replace: boolean,
+  ): HistoryUpdate {
+    ensureHistoryEntry();
+    const previousScroll = saveCurrentScroll();
+    const previousIndex = historyIndex;
+
+    if (replace) {
+      const previousEntry = historyEntries[historyIndex];
+      historyEntries[historyIndex] = {
+        href,
+        scroll: previousScroll,
+      };
+      return {
+        type: 'replace',
+        previousIndex,
+        nextIndex: historyIndex,
+        previousEntry,
+        previousScroll,
+      };
+    }
+
+    historyEntries = historyEntries.slice(0, historyIndex + 1);
+    historyEntries.push({ href, scroll: ZERO_SCROLL });
+    return {
+      type: 'push',
+      previousIndex,
+      nextIndex: historyIndex + 1,
+      previousScroll,
+    };
+  }
+
+  function findHistoryIndexByHref(href: string): number {
+    if (historyEntries.length === 0) {
+      return -1;
+    }
+
+    const previous = historyEntries[historyIndex - 1];
+    if (previous?.href === href) {
+      return historyIndex - 1;
+    }
+
+    const next = historyEntries[historyIndex + 1];
+    if (next?.href === href) {
+      return historyIndex + 1;
+    }
+
+    let bestIndex = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    for (let index = 0; index < historyEntries.length; index++) {
+      if (historyEntries[index]?.href !== href || index === historyIndex) {
+        continue;
+      }
+
+      const distance = Math.abs(index - historyIndex);
+      if (distance < bestDistance) {
+        bestIndex = index;
+        bestDistance = distance;
+      }
+    }
+
+    return bestIndex;
+  }
+
+  function createPopStateHistoryUpdate(href: string): HistoryUpdate {
+    ensureHistoryEntry();
+    const previousScroll = saveCurrentScroll();
+    const previousIndex = historyIndex;
+    const resolvedIndex = findHistoryIndexByHref(href);
+
+    return {
+      type: 'popstate',
+      previousIndex,
+      nextIndex: resolvedIndex >= 0 ? resolvedIndex : previousIndex,
+      previousScroll,
+    };
+  }
+
+  function rollbackHistoryUpdate(update: HistoryUpdate): void {
+    switch (update.type) {
+      case 'push':
+        historyEntries = historyEntries.slice(0, update.previousIndex + 1);
+        historyIndex = update.previousIndex;
+        return;
+      case 'replace':
+        if (update.previousEntry && update.previousIndex >= 0) {
+          historyEntries[update.previousIndex] = update.previousEntry;
+        }
+        historyIndex = update.previousIndex;
+        return;
+      case 'popstate':
+      case 'none':
+        historyIndex = update.previousIndex;
+        return;
+    }
+  }
+
+  function commitHistoryUpdate(update: HistoryUpdate, href: string): void {
+    switch (update.type) {
+      case 'push':
+      case 'replace':
+      case 'popstate':
+        historyIndex = update.nextIndex;
+        if (historyEntries[historyIndex]) {
+          historyEntries[historyIndex] = {
+            href,
+            scroll: historyEntries[historyIndex]!.scroll,
+          };
+        } else {
+          historyEntries.push({ href, scroll: ZERO_SCROLL });
+          historyIndex = historyEntries.length - 1;
+        }
+        return;
+      case 'none':
+        ensureHistoryEntry();
+        return;
+    }
+  }
+
+  function restoreScroll(update: HistoryUpdate): void {
+    if (scrollRestoration === 'preserve') {
+      return;
+    }
+
+    if (scrollRestoration === 'restore' && update.type === 'popstate') {
+      scrollToPosition(historyEntries[update.nextIndex]?.scroll ?? ZERO_SCROLL);
+      return;
+    }
+
+    scrollToPosition(ZERO_SCROLL);
+  }
+
+  function restorePreviousScroll(update: HistoryUpdate): void {
+    if (scrollRestoration === 'preserve') {
+      return;
+    }
+
+    scrollToPosition(update.previousScroll);
   }
 
   function isInsideBase(pathname: string): boolean {
@@ -407,6 +622,7 @@ export function createRouter(config: RouterConfig): Router {
     url: URL,
     redirectCount: number,
     completion: NavigationCompletion | undefined,
+    historyUpdate: HistoryUpdate,
     run: (request: NavigationRequest, signal: AbortSignal) => Promise<void>,
   ): Promise<boolean> {
     const pending = completion ? null : createCompletion();
@@ -415,6 +631,7 @@ export function createRouter(config: RouterConfig): Router {
       url,
       redirectCount,
       completion: completion ?? pending!.completion,
+      historyUpdate,
     };
     if (!completion) cancelActiveNavigation();
     latestRequestId = request.id;
@@ -432,15 +649,29 @@ export function createRouter(config: RouterConfig): Router {
     url: URL,
     redirectCount = 0,
     completion?: NavigationCompletion,
+    historyUpdate: HistoryUpdate = createDefaultHistoryUpdate(),
   ): Promise<boolean> {
-    return createRequest(url, redirectCount, completion, runNavigation);
+    return createRequest(
+      url,
+      redirectCount,
+      completion,
+      historyUpdate,
+      runNavigation,
+    );
   }
 
   function requestExternalNavigation(
     url: URL,
     completion?: NavigationCompletion,
+    historyUpdate: HistoryUpdate = createDefaultHistoryUpdate(),
   ): Promise<boolean> {
-    return createRequest(url, 0, completion, runExternalNavigation);
+    return createRequest(
+      url,
+      0,
+      completion,
+      historyUpdate,
+      runExternalNavigation,
+    );
   }
 
   function notifyStateChange(): void {
@@ -797,9 +1028,10 @@ export function createRouter(config: RouterConfig): Router {
         }
 
         const href = url.pathname + url.search + url.hash;
+        const historyUpdate = createHistoryUpdate(href, redirect.replace);
         window.history[redirect.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
         dispatchRouterLocationChange();
-        void requestNavigation(url, 0, request.completion);
+        void requestNavigation(url, 0, request.completion, historyUpdate);
         return;
       }
 
@@ -862,12 +1094,17 @@ export function createRouter(config: RouterConfig): Router {
           render(outlet, result.node, result.route);
           notifyOutletActivate(outlet, result.component);
         }
+        commitHistoryUpdate(
+          result.request.historyUpdate,
+          result.request.url.pathname + result.request.url.search + result.request.url.hash,
+        );
         currentState = result.route;
         requestState = null;
         phaseState = null;
         errorState = null;
         window.dispatchEvent(new CustomEvent('routechange', { detail: result.route }));
         trace('Navigation completed', result.route.path);
+        restoreScroll(result.request.historyUpdate);
         settleRequest(result.request, true);
         notifyStateChange();
         return;
@@ -884,22 +1121,34 @@ export function createRouter(config: RouterConfig): Router {
 
         const url = resolveAppUrl(result.redirectTo, 'href');
         if (url.origin !== window.location.origin) {
-          void requestExternalNavigation(url, result.request.completion);
+          void requestExternalNavigation(
+            url,
+            result.request.completion,
+            result.request.historyUpdate,
+          );
           return;
         }
 
         const href = url.pathname + url.search + url.hash;
+        const historyUpdate = createHistoryUpdate(href, result.replace);
         window.history[result.replace ? 'replaceState' : 'pushState'](window.history.state, '', href);
         dispatchRouterLocationChange();
-        void requestNavigation(url, result.request.redirectCount + 1, result.request.completion);
+        void requestNavigation(
+          url,
+          result.request.redirectCount + 1,
+          result.request.completion,
+          historyUpdate,
+        );
         return;
       }
       case 'blocked': {
         restoreActiveUrl();
+        rollbackHistoryUpdate(result.request.historyUpdate);
         requestState = null;
         phaseState = null;
         errorState = null;
         trace('Navigation blocked');
+        restorePreviousScroll(result.request.historyUpdate);
         settleRequest(result.request, false);
         notifyStateChange();
         return;
@@ -908,11 +1157,16 @@ export function createRouter(config: RouterConfig): Router {
         const outlet = resolveOutlet();
         if (outlet) renderNotFound(outlet, result.request.url);
         replaceActiveRender(null);
+        commitHistoryUpdate(
+          result.request.historyUpdate,
+          result.request.url.pathname + result.request.url.search + result.request.url.hash,
+        );
         currentState = null;
         requestState = null;
         phaseState = null;
         errorState = null;
         trace('Route not found', result.request.url.pathname);
+        restoreScroll(result.request.historyUpdate);
         settleRequest(result.request, false);
         notifyStateChange();
         return;
@@ -922,11 +1176,13 @@ export function createRouter(config: RouterConfig): Router {
         restoreActiveUrl();
         if (outlet) renderError(outlet, result.error);
         replaceActiveRender(null);
+        rollbackHistoryUpdate(result.request.historyUpdate);
         currentState = null;
         requestState = null;
         phaseState = null;
         errorState = result.error;
         trace('Navigation failed', result.error);
+        restorePreviousScroll(result.request.historyUpdate);
         settleRequest(result.request, false);
         notifyStateChange();
         return;
@@ -935,7 +1191,12 @@ export function createRouter(config: RouterConfig): Router {
   }
 
   function handlePopState(): void {
-    requestNavigation(new URL(window.location.href));
+    requestNavigation(
+      new URL(window.location.href),
+      0,
+      undefined,
+      createPopStateHistoryUpdate(currentHref()),
+    );
   }
 
   function handleClick(event: MouseEvent): void {
@@ -970,7 +1231,7 @@ export function createRouter(config: RouterConfig): Router {
     const url = resolveAppUrl(target, 'navigate');
 
     if (url.origin !== window.location.origin) {
-      return requestExternalNavigation(url);
+      return requestExternalNavigation(url, undefined, createDefaultHistoryUpdate());
     }
 
     if (!isInsideBase(url.pathname)) {
@@ -982,9 +1243,10 @@ export function createRouter(config: RouterConfig): Router {
     }
 
     const href = url.pathname + url.search + url.hash;
+    const historyUpdate = createHistoryUpdate(href, options.replace ?? false);
     window.history[options.replace ? 'replaceState' : 'pushState'](options.state ?? null, '', href);
     dispatchRouterLocationChange();
-    return requestNavigation(url);
+    return requestNavigation(url, 0, undefined, historyUpdate);
   }
 
   function replace(target: string | URL, state?: unknown): Promise<boolean> {
@@ -995,6 +1257,7 @@ export function createRouter(config: RouterConfig): Router {
     if (disposed) throw new Error('Cannot start a disposed router');
     if (started) return;
 
+    ensureHistoryEntry();
     started = true;
     window.addEventListener('popstate', handlePopState);
     document.addEventListener('click', handleClick);
@@ -1004,7 +1267,12 @@ export function createRouter(config: RouterConfig): Router {
     queueMicrotask(() => {
       startRequestQueued = false;
       if (!started || disposed || currentState !== null || requestState !== null) return;
-      requestNavigation(new URL(window.location.href));
+      requestNavigation(
+        new URL(window.location.href),
+        0,
+        undefined,
+        createDefaultHistoryUpdate(),
+      );
     });
   }
 

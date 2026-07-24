@@ -44,6 +44,7 @@ import {
   type TypedHrefOptions,
 } from './typed-routes';
 import {
+  type ScrollRestorationMode,
   type ActivatedRoute,
   type DeactivationContext,
   type NavigationContext,
@@ -99,6 +100,7 @@ export interface StreamixRouterOptions {
   readonly enableTracing?: boolean;
   readonly maxRedirects?: number;
   readonly onSameUrlNavigation?: 'ignore';
+  readonly scrollRestoration?: ScrollRestorationMode;
 }
 
 export const STREAMIX_ROUTE =
@@ -521,6 +523,7 @@ export class StreamixRouter<TRoutes extends StreamixRoutes = StreamixRoutes> {
       enableTracing: this.configuration.enableTracing,
       maxRedirects: this.configuration.maxRedirects,
       onSameUrlNavigation: this.configuration.onSameUrlNavigation,
+      scrollRestoration: this.configuration.scrollRestoration,
       onStateChange: (state) => this.stateState.set(snapshotRouterState(state)),
       onOutletActivate: (target, component) => {
         dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);

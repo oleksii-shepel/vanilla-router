@@ -48,6 +48,7 @@ import {
   RouteRenderContext,
   Router,
   RouterState,
+  type ScrollRestorationMode,
   createRouter,
 } from './vanilla-router';
 
@@ -74,6 +75,7 @@ export interface VanillaRouterOptions {
   enableTracing?: boolean;
   maxRedirects?: number;
   onSameUrlNavigation?: 'ignore';
+  scrollRestoration?: ScrollRestorationMode;
 }
 
 interface RouterConfiguration extends VanillaRouterOptions {
@@ -214,6 +216,7 @@ export class VanillaRouter implements OnDestroy {
         enableTracing: this.configuration.enableTracing,
         maxRedirects: this.configuration.maxRedirects,
         onSameUrlNavigation: this.configuration.onSameUrlNavigation,
+        scrollRestoration: this.configuration.scrollRestoration,
         onOutletActivate: (target, component) => {
           dispatchOutletLifecycleEvent(target, OUTLET_ACTIVATE_EVENT, component);
         },
